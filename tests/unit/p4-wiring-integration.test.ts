@@ -39,6 +39,7 @@ describe("P4 wiring integration — real compact() into collector (CX-11/CX-12)"
   async function compactFixture(
     contents: string[],
     config: Record<string, unknown> = {},
+    tokenBudget = 7000,
   ): Promise<void> {
     const engine = createClawContextEngine(
       { workspaceDir: tmp, sessionResume: false, ...config },
@@ -48,7 +49,10 @@ describe("P4 wiring integration — real compact() into collector (CX-11/CX-12)"
     const r = await engine.compact({
       sessionId: "wire",
       sessionFile,
-      tokenBudget: 2000,
+      // M3.3: the target must be below the fixture's transcript while still
+      // hosting the summary + keep set. 7k window → ≈3.4k target for the legacy
+      // fixtures (~3.9k); the semantic fixture passes a larger window.
+      tokenBudget,
       force: true,
       triggerReason: "force",
     });
@@ -75,10 +79,17 @@ describe("P4 wiring integration — real compact() into collector (CX-11/CX-12)"
     // "continue" by template, so the sentinel-100 case lives here
     // (fact reported in the CODE receipt as OBS-3)
     await compactFixture(
+      // The semantic branch fills the whole target with high-importance older
+      // messages; a transcript barely above target leaves nothing removable
+      // ("too few messages to remove"). A tool-heavy-sized transcript keeps the
+      // P4 wiring assertion meaningful under the M3.1 budget-capped keep set.
       Array.from({ length: 60 }, (_, i) =>
-        `message ${i} ` + "lorem ipsum dolor sit amet consectetur adipiscing elit. ".repeat(6),
+        `message ${i} ` + "lorem ipsum dolor sit amet consectetur adipiscing elit. ".repeat(20),
       ),
       { compressionStrategy: "semantic" },
+      // The semantic keep set can hold up to 20 messages; 12k window → ≈5.9k
+      // target against the ~11k transcript keeps it converging without folds.
+      12000,
     );
     const q = optimizerMetricsCollector.getCompactionQuality();
     expect(q.sampleCount).toBe(1);

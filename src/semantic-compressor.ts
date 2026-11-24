@@ -28,6 +28,18 @@ import {
   CRITICAL_STATE_KEYWORDS,
   NEXT_ACTION_KEYWORDS,
 } from "./metrics/optimizer-metrics.js";
+import {
+  DEFAULT_KEEP_CONFIG,
+  resolveKeepConfig,
+  selectNewestWithinBudget,
+} from "./compaction-config.js";
+
+/**
+ * M3.3: share of the compaction target kept free for the summary block. The
+ * semantic branch otherwise fills the entire target with older messages and the
+ * summary pushes the result over it (a deterministic non-convergence).
+ */
+const SUMMARY_RESERVE_RATIO = 0.15;
 
 export interface MessageImportance {
   index: number;
@@ -291,8 +303,12 @@ function tokenize(text: string): Set<string> {
 }
 
 export interface SemanticCompressorConfig {
-  /** Minimum number of newest messages always kept. Default: 20. */
+  /** Maximum number of newest messages always kept. Default: 20. */
   minKeep?: number;
+  /** M3.1: share of targetTokens the newest-message keep set may use. Default 0.4. */
+  keepBudgetRatio?: number;
+  /** M3.1: hard bottom of the keep set (never summary-only). Default 2. */
+  minKeepFloor?: number;
   /** Sliding window size for near-duplicate detection. Default: 10. */
   duplicateWindowSize?: number;
   /** Jaccard threshold above which a message is flagged as duplicate. Default: 0.7. */
@@ -307,6 +323,8 @@ export class SemanticCompressor {
   constructor(config?: SemanticCompressorConfig) {
     this.config = {
       minKeep: config?.minKeep ?? 20,
+      keepBudgetRatio: config?.keepBudgetRatio ?? DEFAULT_KEEP_CONFIG.keepBudgetRatio,
+      minKeepFloor: config?.minKeepFloor ?? DEFAULT_KEEP_CONFIG.minKeepFloor,
       duplicateWindowSize: config?.duplicateWindowSize ?? 10,
       duplicateThreshold: config?.duplicateThreshold ?? 0.7,
       summarySchema: config?.summarySchema ?? "legacy",
@@ -539,22 +557,26 @@ export class SemanticCompressor {
     // Sort by importance score descending, keep high-scoring messages
     const scored = importance.map(imp => ({ ...imp, tokens: msgTokens[imp.index] || 0 }));
 
-    // Strategy: keep at least minKeep newest messages, then fill budget with
-    // high-importance messages from the older portion
-    const minKeep = Math.min(this.config.minKeep, totalMsgs);
-    const keepSet = new Set<number>();
+    // Strategy (M3.1, task book §5.1): keep the newest messages within a dual
+    // count + budget constraint, then fill the remaining budget with
+    // high-importance messages from the older portion.
+    const keepConfig = resolveKeepConfig({
+      minKeep: this.config.minKeep,
+      keepBudgetRatio: this.config.keepBudgetRatio,
+      minKeepFloor: this.config.minKeepFloor,
+    });
+    const selection = selectNewestWithinBudget(msgTokens, targetTokens, keepConfig);
+    const keepSet = new Set<number>(selection.indices);
+    const newestTokens = selection.tokens;
 
-    // Always keep the newest minKeep messages
-    let newestTokens = 0;
-    for (let i = totalMsgs - minKeep; i < totalMsgs; i++) {
-      keepSet.add(i);
-      newestTokens += msgTokens[i] || 0;
-    }
-
-    const remainingBudget = targetTokens - newestTokens;
+    // M3.3 convergence requires room for the summary that is written ON TOP of
+    // the kept messages. Filling the whole target with older messages guarantees
+    // `tokensAfter > target`; reserve a slice of the target for the summary.
+    const summaryReserve = Math.floor(targetTokens * SUMMARY_RESERVE_RATIO);
+    const remainingBudget = Math.max(0, targetTokens - newestTokens - summaryReserve);
 
     // Score older messages and pick high-importance ones within budget
-    const older = scored.slice(0, totalMsgs - minKeep)
+    const older = scored
       .filter(s => !keepSet.has(s.index))
       .sort((a, b) => b.score - a.score);
 

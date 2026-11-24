@@ -25,8 +25,43 @@
       },
       "reserveRatio": {
         "type": "number",
-        "description": "Safe target ratio (default: 0.7)",
+        "description": "Share of the window messages may use when the host supplies no limits (default: 0.7)",
         "default": 0.7
+      },
+      "targetRatio": {
+        "type": "number",
+        "description": "Share of the usable window (window - reserve - overhead) the compacted transcript may keep (default: 0.7)",
+        "default": 0.7
+      },
+      "minKeep": {
+        "type": "number",
+        "description": "Maximum number of newest messages kept by compaction (default: 20)",
+        "default": 20
+      },
+      "keepBudgetRatio": {
+        "type": "number",
+        "description": "Share of the compaction target the newest-message keep set may use (default: 0.4)",
+        "default": 0.4
+      },
+      "minKeepFloor": {
+        "type": "number",
+        "description": "Hard minimum number of newest messages kept (default: 2)",
+        "default": 2
+      },
+      "foldEnabled": {
+        "type": "boolean",
+        "description": "Fold a single kept message that cannot fit the remaining budget (default: true)",
+        "default": true
+      },
+      "foldRetentionDays": {
+        "type": "number",
+        "description": "Days a file-backed fold original is retained before GC (default: 7)",
+        "default": 7
+      },
+      "foldMaxBytes": {
+        "type": "number",
+        "description": "Byte cap for .claw-ctx/folds before oldest-first GC (default: 268435456 = 256 MB)",
+        "default": 268435456
       }
     }
   },

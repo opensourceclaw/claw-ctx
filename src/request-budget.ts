@@ -248,8 +248,29 @@ function estimateContentTokenPressure(content: unknown, mode: PressureMode = "ge
   return 0;
 }
 
-const COMPACTION_SUMMARY_PREFIX = "[Compacted History — ";
-const COMPACTION_SUMMARY_SUFFIX = "]";
+// Host messages-MSizso-z.mjs — exact prefixes, not the legacy "[Compacted History]"
+// shorthand: the summary envelope is part of the model-facing prompt.
+const COMPACTION_SUMMARY_PREFIX =
+  "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const COMPACTION_SUMMARY_SUFFIX = "\n</summary>";
+const BRANCH_SUMMARY_PREFIX =
+  "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n";
+const BRANCH_SUMMARY_SUFFIX = "</summary>";
+
+/** Host `bashExecutionToText`: every field shown to the model is counted. */
+function bashExecutionToText(record: Record<string, any>): string {
+  let text = `Ran \`${record.command}\`\n`;
+  if (record.output) text += "```\n" + record.output + "\n```";
+  else text += "(no output)";
+  if (record.cancelled) text += "\n\n(command cancelled)";
+  else if (record.exitCode !== null && record.exitCode !== undefined && record.exitCode !== 0) {
+    text += `\n\nCommand exited with code ${record.exitCode}`;
+  }
+  if (record.truncated && record.fullOutputPath) {
+    text += `\n\n[Output truncated. Full output: ${record.fullOutputPath}]`;
+  }
+  return text;
+}
 
 /**
  * Host-aligned per-message pressure. Handles the shapes the host models:
@@ -273,14 +294,16 @@ export function estimateMessagePressure(msg: unknown): number {
   }
 
   if (record.role === "bashExecution") {
-    const output = record.output ?? record.stdout ?? "";
-    total += estimateStringTokenPressure(typeof output === "string" ? output : JSON.stringify(output));
-    return total;
+    return total + estimateStringTokenPressure(bashExecutionToText(record));
   }
 
   if (record.role === "branchSummary" || record.role === "compactionSummary") {
     const summary = typeof record.summary === "string" ? record.summary : "";
-    return total + estimateStringTokenPressure(COMPACTION_SUMMARY_PREFIX + summary + COMPACTION_SUMMARY_SUFFIX);
+    const [prefix, suffix] =
+      record.role === "branchSummary"
+        ? [BRANCH_SUMMARY_PREFIX, BRANCH_SUMMARY_SUFFIX]
+        : [COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX];
+    return total + estimateStringTokenPressure(prefix + summary + suffix);
   }
 
   if (record.role === "assistant") {

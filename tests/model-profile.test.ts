@@ -19,15 +19,15 @@ describe('ModelProfile Types', () => {
 });
 
 describe('BUILTIN_MODEL_PROFILES', () => {
-  it('should have 35 built-in profiles', () => {
-    expect(BUILTIN_MODEL_PROFILES).toHaveLength(35);
+  it('should have 37 built-in profiles', () => {
+    expect(BUILTIN_MODEL_PROFILES).toHaveLength(37);
   });
 
-  it('should have 16 domestic models', () => {
+  it('should have 18 domestic models', () => {
     const domestic = BUILTIN_MODEL_PROFILES.filter(p =>
       ['MiniMax', 'Kimi', 'DeepSeek', 'Qwen', 'GLM'].includes(p.provider)
     );
-    expect(domestic).toHaveLength(16);
+    expect(domestic).toHaveLength(18);
   });
 
   it('should have 19 international models', () => {
@@ -63,7 +63,7 @@ describe('BUILTIN_MODEL_PROFILES', () => {
     const staticPrefix = BUILTIN_MODEL_PROFILES.filter(
       p => p.optimization.strategy === 'static-prefix'
     );
-    expect(staticPrefix.length).toBe(28); // 35 - 7 dynamic-load = 28
+    expect(staticPrefix.length).toBe(30); // 37 - 7 dynamic-load = 30
 
     // Hybrid models: none by default
     const hybrid = BUILTIN_MODEL_PROFILES.filter(
@@ -136,7 +136,7 @@ describe('ModelProfileRegistry', () => {
   describe('getAllIds()', () => {
     it('should return all profile ids', () => {
       const ids = registry.getAllIds();
-      expect(ids.length).toBe(35);
+      expect(ids.length).toBe(37);
       expect(ids).toContain('deepseek-v3');
       expect(ids).toContain('gpt-4o');
       expect(ids).toContain('claude-3.5-sonnet');
@@ -163,7 +163,7 @@ describe('ModelProfileRegistry', () => {
   describe('getByStrategy()', () => {
     it('should return all static-prefix profiles', () => {
       const profiles = registry.getByStrategy('static-prefix');
-      expect(profiles.length).toBe(28);
+      expect(profiles.length).toBe(30);
     });
 
     it('should return all dynamic-load profiles', () => {
@@ -219,7 +219,7 @@ describe('modelProfileRegistry singleton', () => {
   });
 
   it('should have all built-in profiles', () => {
-    expect(modelProfileRegistry.getAllIds().length).toBe(35);
+    expect(modelProfileRegistry.getAllIds().length).toBe(37);
   });
 });
 
