@@ -213,6 +213,22 @@ export const BUILTIN_MODEL_PROFILES: ModelProfile[] = [
     context: { maxTokens: 1000000, effectiveWindowRatio: 0.9, prefersSummary: false },
     optimization: { strategy: "static-prefix", preloadPriority: ["docs", "code", "tests"], compressionThreshold: 800000 }
   },
+  {
+    id: "glm-5.3",
+    name: "GLM 5.3",
+    provider: "GLM",
+    cache: { staticPrefixBonus: true, supported: true },
+    context: { maxTokens: 1000000, effectiveWindowRatio: 0.9, prefersSummary: false },
+    optimization: { strategy: "static-prefix", preloadPriority: ["docs", "code", "tests"], compressionThreshold: 800000 }
+  },
+  {
+    id: "glm-5.3-flash",
+    name: "GLM 5.3 Flash",
+    provider: "GLM",
+    cache: { staticPrefixBonus: true, supported: true },
+    context: { maxTokens: 200000, effectiveWindowRatio: 0.85, prefersSummary: false },
+    optimization: { strategy: "static-prefix", preloadPriority: ["docs", "code"], compressionThreshold: 150000 }
+  },
 
   // ── 国际模型 (19) ─────────────────────────────────────────────
 
@@ -573,6 +589,21 @@ export class ModelProfileRegistry {
    * Handles aliases and partial matches
    */
   resolve(modelIdOrName: string): ModelProfile | undefined {
+    const direct = this.resolveExact(modelIdOrName);
+    if (direct) return direct;
+
+    // Provider-qualified ids ("zai/glm-5.3-flash", "openai/gpt-4o") must resolve
+    // by the model segment, not by requiring the profile id to contain the
+    // provider prefix. Retry with the tail after the last slash.
+    const slash = modelIdOrName.lastIndexOf("/");
+    if (slash >= 0) {
+      const tail = modelIdOrName.slice(slash + 1).trim();
+      if (tail) return this.resolveExact(tail);
+    }
+    return undefined;
+  }
+
+  private resolveExact(modelIdOrName: string): ModelProfile | undefined {
     // Direct match
     if (this.profiles.has(modelIdOrName)) {
       return this.profiles.get(modelIdOrName);
@@ -628,9 +659,15 @@ export function validateWindowStartup(opts: {
 }): string[] {
   const warnings: string[] = [];
 
-  if (opts.modelId && opts.contextWindow) {
+  if (opts.modelId) {
     const profile = modelProfileRegistry.resolve(opts.modelId);
-    if (profile && opts.contextWindow !== profile.context.maxTokens) {
+    if (!profile) {
+      // R-6: a configured-but-unrecognised model is a silent-wrong-budget risk;
+      // warn once (the engine dedupes by model id) instead of guessing silently.
+      warnings.push(
+        `no model profile for "${opts.modelId}" — context-window validation and model-specific thresholds are unavailable`
+      );
+    } else if (opts.contextWindow && opts.contextWindow !== profile.context.maxTokens) {
       warnings.push(
         `configured contextWindow ${opts.contextWindow} differs from model profile "${profile.id}" maxTokens ${profile.context.maxTokens}`
       );
