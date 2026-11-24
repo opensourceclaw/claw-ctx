@@ -2,6 +2,10 @@
 // the transcript is still over target is `digestCapped`, and only when the
 // *non-fold* fixed derived content alone cannot fit the target. These tests pin
 // both directions, so the exception cannot silently widen later.
+//
+// UT-15 is the load-bearing one: it is the test that turns red if anyone widens
+// the exception (e.g. by folding reclaimable fold originals back into
+// `digestFloor`). UT-14 must not be made easier at UT-15's expense.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // Large fixtures: deterministic fallback counter (see other M1/M3 tests).
@@ -32,7 +36,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-type Entry = { id: string; content: string; derivedBy?: "compaction-summary" | "fold" };
+type Entry = { id: string; content: string; derivedBy?: "compaction-summary" | "fold" | "fold-file" };
 
 function writeSession(entries: Entry[]): string {
   const file = path.join(dir, "session.jsonl");
@@ -127,5 +131,92 @@ describe("digestCapped exception (B-1 / B-2)", () => {
     expect(details.convergence).toBeUndefined();
     expect(details.converged).toBe(false);
     expect(warns.some((w) => w.includes("digest-capped"))).toBe(false);
+  });
+
+  it("UT-15 (spec-literal): over target with real shrinkable volume → compacted false, host-matching reason", async () => {
+    // ~3.5× the target, no foldable middle, and 20 messages so the removal is a
+    // real compaction (not the "too few messages" early exit): the survivors
+    // stay far over target with nothing fixed to blame. `digestFloor` is
+    // 0 < targetTokens → the gate must refuse to claim success.
+    const hex = Array.from({ length: 66_000 }, (_, i) => "0123456789abcdef"[(i * 7 + 3) % 16]).join("");
+    const file = writeSession(
+      Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, content: `${i} ${hex}` })),
+    );
+    const { engine, warns } = engineAndWarns();
+    const r = await engine.compact({ sessionId: "u15", sessionFile: file, tokenBudget: WINDOW });
+    const details = r.result!.details as any;
+
+    expect(r.compacted).toBe(false);
+    expect(r.reason).toContain("estimated foreground request budget still exceeds");
+    expect(details.converged).toBe(false);
+    expect(details.convergence).toBeUndefined();
+    // The refusal is real volume, not a fixed artifact: transcript still over
+    // target AND no digest-capped warning was logged.
+    expect(details.tokensAfter).toBeGreaterThan(details.targetTokens);
+    expect(warns.some((w) => w.includes("digest-capped"))).toBe(false);
+  });
+
+  it("UT-15c (B-2): fold-FILE pointers are excluded from digestFloor exactly like inline folds", async () => {
+    // A prior round spilled its original to `.claw-ctx/folds/`: the transcript
+    // keeps a short pointer, not the original. The pointer text is small, but the
+    // classification must still treat the entry as reclaimable, so a session
+    // whose only derived content is such pointers never becomes digest-capped.
+    const pointer = `[fold original: .claw-ctx/folds/u15c/orig.txt (184320 tokens)]`;
+    const file = writeSession([
+      { id: "foldfile0", content: pointer, derivedBy: "fold-file" },
+      ...Array.from({ length: 5 }, (_, i) => ({ id: `f${i}`, content: `${i} ${"k ".repeat(100_000)}` })),
+    ]);
+    const { engine, warns } = engineAndWarns();
+    const r = await engine.compact({ sessionId: "u15c", sessionFile: file, tokenBudget: WINDOW });
+    const details = r.result!.details as any;
+
+    // 5 × ~200k-char messages are unshrinkable inline; folding may still fire,
+    // but the fold-FILE pointer never counts toward the fixed floor.
+    expect(warns.some((w) => w.includes("digest-capped"))).toBe(false);
+    expect(details?.convergence ?? undefined).not.toBe("digest-capped");
+  });
+
+  it("UT-16 (B-2 direct): provenance alone removes the artifact from the digest floor", async () => {
+    // Identical bytes, identical size; only `derivedBy` differs. This is the
+    // narrowest possible statement of B-2: provenance alone decides whether the
+    // derived entry is allowed to justify the exception.
+    // The artifact is ~7.7k tokens as a non-fold summary (dense hex, ~1.65
+    // tok/char). With the 45k-char summary (~12.4k) it forms a floor of ~20.1k
+    // ≥ target — capped. Re-tagged as a fold original it leaves the floor, which
+    // falls to that summary's ~12.4k: still over target, so the verdict stays
+    // `digest-capped`, but the artifact no longer pays for it.
+    const body = Array.from({ length: 28_000 }, (_, i) => "0123456789abcdef"[(i * 7 + 3) % 16]).join("");
+    const fixed = [
+      { id: "s0", content: "S".repeat(45_000), derivedBy: "compaction-summary" as const },
+      ...Array.from({ length: 5 }, (_, i) => ({ id: `g${i}`, content: `${i} ${"z".repeat(200_000)}` })),
+    ];
+    const asSummary = writeSession([{ id: "d0", content: body, derivedBy: "compaction-summary" }, ...fixed]);
+    const asFold = path.join(dir, "fold-variant.jsonl");
+    fs.copyFileSync(asSummary, asFold);
+    // Rewrite only the provenance of the first derived entry.
+    const lines = fs.readFileSync(asFold, "utf-8").split("\n").filter((l) => l.trim());
+    const first = JSON.parse(lines[1]);
+    first.derived.derivedBy = "fold";
+    lines[1] = JSON.stringify(first);
+    fs.writeFileSync(asFold, lines.join("\n") + "\n", "utf-8");
+
+    const a = engineAndWarns();
+    const sumRun = await a.engine.compact({ sessionId: "u16a", sessionFile: asSummary, tokenBudget: WINDOW });
+    const b = engineAndWarns();
+    const foldRun = await b.engine.compact({ sessionId: "u16b", sessionFile: asFold, tokenBudget: WINDOW });
+
+    expect((sumRun.result!.details as any).convergence).toBe("digest-capped");
+    expect(sumRun.compacted).toBe(true);
+    const foldDetails = foldRun.result!.details as any;
+    expect(foldDetails.convergence).toBe("digest-capped");
+    // Provenance alone moved the floor from ~20.1k down to ~12.4k (the summary
+    // it still has). The 7.7k artifact stopped justifying the exception; the
+    // 12.4k summary still does, which is the honest reading.
+    const sumFloor = Number(/(\d+) tokens/.exec(a.warns.find((w) => w.includes("fixed derived content alone"))!)?.[1]);
+    const foldFloor = Number(/(\d+) tokens/.exec(b.warns.find((w) => w.includes("fixed derived content alone"))!)?.[1]);
+    expect(sumFloor).toBeGreaterThanOrEqual(19_000);
+    expect(foldFloor).toBeGreaterThanOrEqual(12_000);
+    expect(foldFloor).toBeLessThanOrEqual(13_000);
+    expect(foldFloor).toBeLessThan(sumFloor - 7_000);
   });
 });

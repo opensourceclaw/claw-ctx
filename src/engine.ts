@@ -1582,11 +1582,6 @@ export class ClawContextEngine {
     const digestFloor = (digestInfo?.tokens ?? 0) + fixedDerivedTokens;
     const overTarget = newTokens > targetTokens;
     const digestCapped = overTarget && digestFloor >= targetTokens;
-    if (process.env.CLAW_CTX_GATE_DIAG === "1") {
-      this.logger.info(
-        `GATEDIAG target=${targetTokens} new=${newTokens} floor=${digestFloor} digest=${digestInfo?.tokens ?? 0} fixedDerived=${fixedDerivedTokens} foldOnly=${foldOnlyTokens} foldedThis=${foldedTokens} foldedN=${foldedEntries.length} kept=${keptMsgs.length} removed=${removedCount} capped=${digestCapped}`,
-      );
-    }
     if (overTarget && !digestCapped) {
       const reason = renderUnshrinkableReason({
         newTokens,
@@ -1692,9 +1687,6 @@ export class ClawContextEngine {
     // Budget left for other kept messages once everything that is not a kept
     // message has been charged.
     const fixedCharge = p.summaryTokens + p.digestReserveTokens + p.derivedTokens + p.overheadTokens;
-    if (process.env.CLAW_CTX_GATE_DIAG === "1") {
-      this.logger.info(`FOLDDIAG target=${targetTokens} summaryTok=${p.summaryTokens} digestReserve=${p.digestReserveTokens} derived=${p.derivedTokens} overhead=${p.overheadTokens} fixedCharge=${fixedCharge} kept=${p.keptMsgs.length}`);
-    }
 
     // Largest first: folding the biggest offender is what breaks the stuck state.
     const order = keptMsgs
