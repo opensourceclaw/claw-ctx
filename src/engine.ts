@@ -1342,6 +1342,18 @@ export class ClawContextEngine {
     const derivedEntries = msgEntries.filter((e) => isDerivedTranscriptEntry(e));
     const sourceEntries = msgEntries.filter((e) => !isDerivedTranscriptEntry(e));
     const derivedTokens = derivedEntries.reduce((sum, e) => sum + this._estimateMessageTokens(e.message), 0);
+    // CODE-REVIEW B-2: a fold original (`derivedBy: "fold"` / `"fold-file"`,
+    // persisted by an earlier round) is reclaimable — `fold-store.gc()` removes
+    // the file and the pointer entry is obsolete once the source is gone. It is
+    // still charged to `newTokens` (it physically occupies the transcript), but
+    // it must NOT count as un-compactable fixed overhead when deciding the
+    // `digestCapped` exception, or a fold-heavy session would report
+    // `compacted: true` forever while never converging.
+    const foldOnlyTokens = derivedEntries.reduce((sum, e) => {
+      const by = (e.derived as { derivedBy?: unknown } | undefined)?.derivedBy;
+      return by === "fold" || by === "fold-file" ? sum + this._estimateMessageTokens(e.message) : sum;
+    }, 0);
+    const fixedDerivedTokens = derivedTokens - foldOnlyTokens; // B-2: floor-grade only
 
     if (sourceEntries.length === 0) {
       return { compacted: false, reason: "no messages to compact", summary: "", tokensBefore: 0 };
@@ -1563,9 +1575,18 @@ export class ClawContextEngine {
     //     capacity, larger than small windows). Then folding and trimming have
     //     done everything they can; the digest is additive, not slack, so the
     //     real shrink still happened. That case proceeds (converged: "digest-capped").
-    const digestFloor = (digestInfo?.tokens ?? 0) + derivedTokens;
+    // B-2: `digestFloor` is what claw-ctx *cannot* shed. Fold originals can be
+    // shed (fold-store.gc), so they are excluded: only the structural digest and
+    // the non-fold derived artifacts (summaries, reset-handoff, checkpoints) are
+    // genuinely fixed.
+    const digestFloor = (digestInfo?.tokens ?? 0) + fixedDerivedTokens;
     const overTarget = newTokens > targetTokens;
     const digestCapped = overTarget && digestFloor >= targetTokens;
+    if (process.env.CLAW_CTX_GATE_DIAG === "1") {
+      this.logger.info(
+        `GATEDIAG target=${targetTokens} new=${newTokens} floor=${digestFloor} digest=${digestInfo?.tokens ?? 0} fixedDerived=${fixedDerivedTokens} foldOnly=${foldOnlyTokens} foldedThis=${foldedTokens} foldedN=${foldedEntries.length} kept=${keptMsgs.length} removed=${removedCount} capped=${digestCapped}`,
+      );
+    }
     if (overTarget && !digestCapped) {
       const reason = renderUnshrinkableReason({
         newTokens,
@@ -1604,7 +1625,7 @@ export class ClawContextEngine {
       // Honest, not silent: the transcript carries a fixed derived artifact larger
       // than the target. Visible in the log, typed in details.
       this.logger.warn(
-        `[claw-ctx] compact is digest-capped: transcript ${newTokens} > target ${targetTokens} but fixed derived content alone is ${digestFloor} tokens (digest=${digestInfo?.tokens ?? 0} derived=${derivedTokens}); request=${newRequestTokens} overhead=${overhead}; ${totalMsgTokens} → ${newTokens}`,
+        `[claw-ctx] compact is digest-capped: transcript ${newTokens} > target ${targetTokens} but fixed derived content alone is ${digestFloor} tokens (digest=${digestInfo?.tokens ?? 0} derived=${fixedDerivedTokens} fold-derived-excluded=${foldOnlyTokens}); request=${newRequestTokens} overhead=${overhead}; ${totalMsgTokens} → ${newTokens}`,
       );
     }
 
@@ -1671,6 +1692,9 @@ export class ClawContextEngine {
     // Budget left for other kept messages once everything that is not a kept
     // message has been charged.
     const fixedCharge = p.summaryTokens + p.digestReserveTokens + p.derivedTokens + p.overheadTokens;
+    if (process.env.CLAW_CTX_GATE_DIAG === "1") {
+      this.logger.info(`FOLDDIAG target=${targetTokens} summaryTok=${p.summaryTokens} digestReserve=${p.digestReserveTokens} derived=${p.derivedTokens} overhead=${p.overheadTokens} fixedCharge=${fixedCharge} kept=${p.keptMsgs.length}`);
+    }
 
     // Largest first: folding the biggest offender is what breaks the stuck state.
     const order = keptMsgs

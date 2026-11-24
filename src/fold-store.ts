@@ -1,6 +1,10 @@
 /**
  * claw-ctx — M3.2 fold storage + §5.2.1 lifecycle (GC).
  *
+ * Task book: §5.2.1 (fold-directory lifecycle). This file is that section's
+ * implementation extracted from engine.ts for testability — not an independent
+ * module invented outside the task book.
+ *
  * WHEN A FILE IS USED INSTEAD OF THE TRANSCRIPT
  * ---------------------------------------------
  * The default place for a folded original is a derived transcript entry. That is
