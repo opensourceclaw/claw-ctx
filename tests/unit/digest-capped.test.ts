@@ -156,24 +156,36 @@ describe("digestCapped exception (B-1 / B-2)", () => {
     expect(warns.some((w) => w.includes("digest-capped"))).toBe(false);
   });
 
-  it("UT-15c (B-2): fold-FILE pointers are excluded from digestFloor exactly like inline folds", async () => {
-    // A prior round spilled its original to `.claw-ctx/folds/`: the transcript
-    // keeps a short pointer, not the original. The pointer text is small, but the
-    // classification must still treat the entry as reclaimable, so a session
-    // whose only derived content is such pointers never becomes digest-capped.
-    const pointer = `[fold original: .claw-ctx/folds/u15c/orig.txt (184320 tokens)]`;
+  it("UT-15c (B-2): many fold-FILE pointers are excluded from digestFloor (M-3 mutation-sensitive)", async () => {
+    // A prior round spilled originals to `.claw-ctx/folds/`: the transcript keeps
+    // short pointers, not the originals. One pointer is only ~18 tokens — well
+    // below the 10,535 target — but the classification must hold **in aggregate**:
+    // with enough pointers, counting them as fixed would alone cross the target
+    // and wrongly turn the verdict into `digest-capped`.
+    //
+    // Measured with the deterministic fallback counter: 18–19 tokens/pointer.
+    //   300 pointers ≈ 5,600  < 10,535  → mutation would stay green (tautology)
+    //   600 pointers ≈ 11,200 > 10,535  → deleting the `fold-file` exclusion
+    //                                      flips the verdict, reddening this test
+    // The five oversized messages keep the transcript over target and make the
+    // refusal real (they fold to file pointers; the transcript stays over budget).
+    const POINTERS = 600;
+    const pointer = (i: number) => `[fold original: .claw-ctx/folds/u15c/orig-${i}.txt (184320 tokens)]`;
     const file = writeSession([
-      { id: "foldfile0", content: pointer, derivedBy: "fold-file" },
+      ...Array.from({ length: POINTERS }, (_, i) => ({ id: `ff${i}`, content: pointer(i), derivedBy: "fold-file" as const })),
       ...Array.from({ length: 5 }, (_, i) => ({ id: `f${i}`, content: `${i} ${"k ".repeat(100_000)}` })),
     ]);
     const { engine, warns } = engineAndWarns();
     const r = await engine.compact({ sessionId: "u15c", sessionFile: file, tokenBudget: WINDOW });
     const details = r.result!.details as any;
 
-    // 5 × ~200k-char messages are unshrinkable inline; folding may still fire,
-    // but the fold-FILE pointer never counts toward the fixed floor.
+    // Normal code: the pointers leave the fixed floor (0 < target) → the
+    // unshrinkable gate refuses honestly. Under M-3 (`fold-file` removed from
+    // the exclusion) the floor becomes ≥ target → digest-capped → compacted:true.
+    expect(r.compacted).toBe(false);
+    expect(r.reason).toContain("estimated foreground request budget still exceeds");
+    expect(details.convergence).toBeUndefined();
     expect(warns.some((w) => w.includes("digest-capped"))).toBe(false);
-    expect(details?.convergence ?? undefined).not.toBe("digest-capped");
   });
 
   it("UT-16 (B-2 direct): provenance alone removes the artifact from the digest floor", async () => {
