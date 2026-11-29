@@ -27,6 +27,7 @@ vi.mock('../../claw-rl/src/memory_strategy_selector', () => ({
 }));
 
 import { ClawContextEngine, createClawContextEngine } from '../src/engine';
+import { VERSION } from '../src/version';
 import { MockRLProvider } from '../src/rl_injector';
 import { MockGovernanceProvider } from '../src/governance_injector';
 import { MockCrossDomainProvider } from '../src/cross_domain_injector';
@@ -254,7 +255,7 @@ describe('ClawContextEngine', () => {
 
     it('info shows v2.0.0', () => {
       const engine = createClawContextEngine({ workspaceDir: '/tmp' }, mockLogger());
-      expect(engine.info.version).toBe('5.2.0');
+      expect(engine.info.version).toBe(VERSION);
     });
   });
 
@@ -329,13 +330,15 @@ describe('ClawContextEngine', () => {
     it('compact uses crossDomain reserve', async () => {
       const engine = createClawContextEngine({ workspaceDir: '/tmp' }, mockLogger());
       const sessionFile = createSessionFile(30);
-      // Small tokenBudget (1000) forces compaction on 6K-token session
+      // M1: target = (window - reserve - overhead) × targetRatio. The 5k reserve
+      // must leave a positive target, so use a 12k window (target ≈ 4.9k) against
+      // the ~9.7k-token session — still forces compaction, now with an honest target.
       const result = await engine.compact({
         sessionId: 'test',
         sessionFile,
         force: false,
         currentTokenCount: 110000,
-        tokenBudget: 4000,
+        tokenBudget: 12000,
         reserveForCrossDomain: 5000,
       });
       expect(result.compacted).toBe(true);
@@ -423,7 +426,9 @@ describe('ClawContextEngine', () => {
         sessionFile,
         force: false,
         currentTokenCount: 105000,
-        tokenBudget: 4000,
+        // M1: 6k total reserve needs a window that leaves a positive target
+        // (16k - 6k) × 0.7 ≈ 7k against the ~9.7k-token session.
+        tokenBudget: 16000,
         reserveForCrossDomain: 3000,
         reserveForCI: 3000,
       });
@@ -431,9 +436,9 @@ describe('ClawContextEngine', () => {
       expect(result.ok).toBe(true);
     });
 
-    it('info shows v4.0.0', () => {
+    it('info reports the generated package version (R-2)', () => {
       const engine = createClawContextEngine({ workspaceDir: '/tmp' }, mockLogger());
-      expect(engine.info.version).toBe('5.2.0');
+      expect(engine.info.version).toBe(VERSION);
     });
   });
 
@@ -744,7 +749,10 @@ describe('ClawContextEngine', () => {
       const result = await engine.compact({
         sessionId: 'test-sess',
         sessionFile,
-        tokenBudget: 1000, // very small budget forces compaction
+        // M3.3: a 1k window cannot host the summary + the 2-message floor, so it
+        // correctly reports unshrinkable. Use a realistic window that forces
+        // compaction and can converge.
+        tokenBudget: 12000,
       });
       expect(result.compacted).toBe(true);
       expect(result.ok).toBe(true);
@@ -766,7 +774,9 @@ describe('ClawContextEngine', () => {
         sessionFile,
         messages,
         prePromptMessageCount: messages.length, // skip ingest
-        tokenBudget: 1000, // 0.75*1000 = 750, estTokens ~10200 > 750 -> triggers
+        // M1 target for a 12k window ≈ 4.9k; ~9.7k request pressure > target,
+        // and the target is large enough for compaction to converge.
+        tokenBudget: 12000,
       });
       const afterLines = fs.readFileSync(sessionFile, 'utf-8').split('\n').filter(l => l.trim()).length;
       expect(afterLines).toBeLessThan(beforeLines);
@@ -804,7 +814,7 @@ describe('ClawContextEngine', () => {
       const result = await engine.compact({
         sessionId: 'test-sess',
         sessionFile,
-        tokenBudget: 1000,
+        tokenBudget: 12000,
       });
       expect(result.compacted).toBe(true);
       // Verify the file was rewritten (keptMsgs + summary)
@@ -1477,9 +1487,10 @@ describe('v6.13.0 P1: stage-progress trigger in afterTurn', () => {
     }
     return out;
   }
-  // 30 messages ≈ 6150 estTokens. budget 16000 ⇒ base = 12000; boundary
-  // discount (bonus 0.9) ⇒ 1200. So the boundary flips the trigger decision.
-  const BUDGET = 16000;
+  // M1 measures the whole request (host caliber ≈ 10k for 30 messages), not the
+  // 6.15k tiktoken text sum. Budget 22000 ⇒ base target ≈ 10780; boundary
+  // discount (bonus 0.9) ⇒ ≈9702. So the boundary still flips the trigger.
+  const BUDGET = 22000;
   const TRIGGER_ON = { enabled: true, boundaryBonus: 0.9, minTokens: 0 };
 
   it('stage boundary lowers the threshold → self-compaction fires', async () => {

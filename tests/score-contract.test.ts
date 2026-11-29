@@ -94,7 +94,10 @@ describe("claw-mem relevance score contract", () => {
     expect(res.confidenceReport!.totalItems).toBe(1);
     expect(res.confidenceReport!.passedItems).toBe(0);
     expect(res.confidenceReport!.memoryDroppedByGate).toBe(1);
-    expect(res.estimatedTokens).toBe(0);
+    // M1: estimatedTokens now measures the whole request (nonzero overhead even
+    // when no memory survives); the memory-selection figure is the legacy value.
+    expect(res.memorySelectionTokens).toBe(0);
+    expect(res.estimatedTokens).toBeGreaterThan(0);
     expect(res.systemPromptAddition ?? "").not.toContain("low relevance memory");
   });
 });

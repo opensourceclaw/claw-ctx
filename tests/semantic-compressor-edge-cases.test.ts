@@ -132,16 +132,20 @@ describe("SemanticCompressor edge cases (v5.11.0)", () => {
   });
 
   describe("config: minKeep", () => {
-    it("defaults to 20", () => {
+    it("defaults to a 20-message count cap (M3.1 volume cap still applies)", () => {
       const c = new SemanticCompressor();
-      // Build 30 messages, compress with small budget - should keep minKeep newest
+      // 30 messages × 1 token, target 100: the count cap (20) binds before the
+      // 40%-of-target budget cap (40 tokens).
       const msgs = Array.from({ length: 30 }, (_, i) =>
         makeMsg(`message ${i} with content`),
       );
-      const tokens = msgs.map(() => 5);
-      const result = c.compress(msgs, tokens, 50);
-      // Should keep at least 20 newest
-      expect(result.keptIndices.length).toBeGreaterThanOrEqual(20);
+      const tokens = msgs.map(() => 1);
+      const result = c.compress(msgs, tokens, 100);
+      // The newest 20 (indices 10-29) are always in the keep set; older
+      // high-importance messages may still be added within the remaining budget.
+      for (let i = 10; i < 30; i++) expect(result.keptIndices).toContain(i);
+      expect(result.keptIndices.length).toBeLessThanOrEqual(30);
+      expect(result.keptIndices.length * 1).toBeLessThanOrEqual(100);
     });
 
     it("honors custom minKeep=5", () => {

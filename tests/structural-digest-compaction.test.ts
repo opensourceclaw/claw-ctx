@@ -194,7 +194,11 @@ describe("structural digest compaction (v6.9.0)", () => {
     expect(details.digest).toBeDefined();
     expect(details.digest.rounds).toBe(1);
     expect(details.digest.tokens).toBeGreaterThan(0);
-    expect(details.tokensAfter).toBeGreaterThanOrEqual(details.tokensBefore * 0.3);
+    // The digest is charged to tokensAfter: the transcript cannot be smaller than
+    // the digest it carries. (The old 30%-of-before ratio was a count-era proxy;
+    // M3.1 legitimately compacts further, so assert the invariant directly.)
+    expect(details.tokensAfter).toBeGreaterThanOrEqual(details.digest.tokens);
+    expect(details.tokensAfter).toBeLessThan(details.tokensBefore);
   });
 
   it("across rounds: one entry per round, rounds increment, old entries never accumulate", async () => {
