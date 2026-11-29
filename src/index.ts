@@ -203,6 +203,21 @@ function sharedEngineState(): SharedEngineState {
   return global[SHARED_ENGINE_STATE_KEY] as SharedEngineState;
 }
 
+/**
+ * OpenClaw 2026.11.5 validates every plugin tool result as MCP content blocks:
+ * `result.content` MUST be an array. `definePluginEntry` does not wrap raw
+ * values, so an execute() that returns a bare object is dropped by the
+ * marshaller and the session sees `content: undefined`. Every execute() path
+ * must return this envelope (same contract as claw-mem's `toToolResult()`).
+ */
+export function toToolResult(payload: unknown): {
+  content: Array<{ type: "text"; text: string }>;
+} {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload ?? {}) }],
+  };
+}
+
 const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
   id: "claw-ctx",
   name: "Claw Context Engine",
@@ -298,7 +313,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
             targetBudget: params.threshold,
             force: params.force ?? false,
           });
-          return result;
+          return toToolResult(result);
         },
       });
 
@@ -316,7 +331,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
             tokenBudget: params.budget,
             model: params.model,
           });
-          return {
+          return toToolResult({
             estimatedTokens: result.estimatedTokens,
             messageCount: result.messages.length,
             confidenceReport: result.confidenceReport,
@@ -324,7 +339,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
             // v6.8.0: Role-aware injection reports (new fields, non-breaking)
             ...(result.roleConflicts !== undefined ? { roleConflicts: result.roleConflicts } : {}),
             ...(result.roleBreakdown !== undefined ? { roleBreakdown: result.roleBreakdown } : {}),
-          };
+          });
         },
       });
 
@@ -342,7 +357,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
             content: params.content,
             position: params.position ?? "append",
           });
-          return result;
+          return toToolResult(result);
         },
       });
     }
