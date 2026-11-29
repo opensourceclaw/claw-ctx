@@ -230,7 +230,7 @@ describe('ModelProfileRegistry - Custom Configs', () => {
   describe('getBuiltinIds()', () => {
     it('should return all builtin profile IDs', () => {
       const builtinIds = registry.getBuiltinIds();
-      expect(builtinIds.length).toBe(35);
+      expect(builtinIds.length).toBe(37);
       expect(builtinIds).toContain('deepseek-v3');
       expect(builtinIds).toContain('gpt-4o');
     });

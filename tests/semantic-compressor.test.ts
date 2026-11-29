@@ -122,17 +122,19 @@ describe("SemanticCompressor", () => {
       }
 
       const result = compressor.compress(msgs, tokens, 2000);
-      // Should keep the 2 high-importance messages + newest 20
-      expect(result.keptIndices).toContain(5);
-      expect(result.keptIndices).toContain(15);
+      // ADR D-2: assert volume, not a fixed message count. The keep set must fit
+      // the target, always include the newest message, and still pick the
+      // high-importance older ones when the remaining budget allows.
+      const keptTokens = result.keptIndices.reduce((sum, i) => sum + tokens[i], 0);
+      expect(keptTokens).toBeLessThanOrEqual(2000);
+      expect(result.keptIndices).toContain(49);
+      expect(result.keptIndices).toContain(10);
+      expect(result.keptIndices).toContain(25);
+      expect(result.keptIndices.length).toBeLessThan(50);
       // Should have decisions extracted
       expect(result.decisions.length).toBeGreaterThan(0);
       // Should have entities extracted
       expect(result.entities.length).toBeGreaterThan(0);
-      // Should keep newest messages
-      for (let i = 30; i < 50; i++) {
-        expect(result.keptIndices).toContain(i);
-      }
     });
 
     it("generates summary with decisions and entities", () => {

@@ -35,11 +35,20 @@ describe("validateWindowStartup (v6.10.1)", () => {
     expect(validateWindowStartup({ reserve: undefined })).toEqual([]);
   });
 
-  it("unknown model → only reserve check applies (no crash)", () => {
+  it("unknown model → warns about the missing profile, never crashes", () => {
     const warnings = validateWindowStartup({
       modelId: "nonexistent-model-xyz",
       contextWindow: 42,
       reserve: 0.2,
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('no model profile for "nonexistent-model-xyz"');
+  });
+
+  it("provider-qualified GLM 5.3 Flash resolves (R-6)", () => {
+    const warnings = validateWindowStartup({
+      modelId: "zai/glm-5.3-flash",
+      contextWindow: 200000,
     });
     expect(warnings).toEqual([]);
   });
