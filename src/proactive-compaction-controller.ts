@@ -119,7 +119,8 @@ export class ProactiveCompactionController {
     modelId: string,
     currentTokens: number,
     taskType?: ContextTaskType,
-    actual?: MergedUsage
+    actual?: MergedUsage,
+    opts?: { thresholdOverride?: number }
   ): CompactionRecommendation {
     // v6.10.1: reported caliber wins over estimate when host usage is available
     const caliber: "reported" | "estimated" = actual ? "reported" : "estimated";
@@ -154,8 +155,14 @@ export class ProactiveCompactionController {
       threshold = Math.floor(maxTokens * this.config.proactiveRatio);
     }
 
-    // Ensure minimum threshold
-    threshold = Math.max(threshold, this.config.minTokens);
+    // R-3: the caller may inject the M1 request-level threshold. It is
+    // authoritative (the controller's legacy minTokens floor does not shadow a
+    // small window's budget), while cooldown / per-session cap still apply.
+    if (opts?.thresholdOverride !== undefined) {
+      threshold = Math.max(0, Math.floor(opts.thresholdOverride));
+    } else {
+      threshold = Math.max(threshold, this.config.minTokens);
+    }
 
     // Check if compaction should be triggered
     let shouldCompact = false;
@@ -185,8 +192,10 @@ export class ProactiveCompactionController {
       }
     }
 
-    // 4. Check minimum tokens
-    if (shouldCompact && effectiveTokens < this.config.minTokens) {
+    // 4. Check minimum tokens — bypassed by an explicit threshold override: the
+    //    M1 caller owns the window-aware minimum, and the legacy 50k floor must
+    //    not shadow a small window.
+    if (shouldCompact && opts?.thresholdOverride === undefined && effectiveTokens < this.config.minTokens) {
       shouldCompact = false;
       reason = `Token count below minimum (${effectiveTokens} < ${this.config.minTokens})`;
     }

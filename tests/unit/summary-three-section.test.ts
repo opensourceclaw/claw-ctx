@@ -185,14 +185,24 @@ describe("three-section summary schema (P2, v6.11.0)", () => {
           "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor. ".repeat(3),
       },
     }));
-    const tokens = messages.map((_, i) => 40 + (i % 7));
+    // Pin the SERIALIZER golden, not the M3.1 selection. The v6.10.4 fixture was
+    // produced from the oldest 26 messages as the removed set; call the same
+    // summary builder with that set so this test keeps checking the format
+    // byte-for-byte while selection is free to evolve (ADR D-2).
     const c = new SemanticCompressor();
-    const r = c.compress(messages, tokens, 1500);
+    const removed = messages.slice(0, 26);
+    const summary = c.buildSummary(
+      removed,
+      26,
+      c.extractDecisions(removed),
+      c.extractEntities(removed),
+      c.extractTopics(removed),
+    );
     const golden = fs.readFileSync(
       path.join(import.meta.dirname, "../golden/legacy-summary-v6104.txt"),
       "utf-8",
     );
-    expect(r.summary + "\n").toBe(golden);
-    expect(r.sections).toBeUndefined();
+    expect(summary + "\n").toBe(golden);
+    expect((c as any).compress(messages, messages.map(() => 40), 1500).sections).toBeUndefined();
   });
 });

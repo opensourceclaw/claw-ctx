@@ -29,7 +29,11 @@ export type DerivedBy =
   | "structural-digest"
   | "reset-handoff"
   | "checkpoint"
-  | "compaction-summary";
+  | "compaction-summary"
+  /** M3.2: original of a folded message, stored inline in the transcript. */
+  | "fold"
+  /** M3.2: original of a folded message, stored under `.claw-ctx/folds/`. */
+  | "fold-file";
 
 export interface DerivedMeta {
   schemaVersion: typeof DERIVED_META_SCHEMA_VERSION;

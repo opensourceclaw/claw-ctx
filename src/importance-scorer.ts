@@ -24,6 +24,11 @@
  */
 
 import type { MessageImportance, CompressionResult } from "./semantic-compressor.js";
+import {
+  DEFAULT_KEEP_CONFIG,
+  resolveKeepConfig,
+  selectNewestWithinBudget,
+} from "./compaction-config.js";
 
 // ── Pre-compiled Patterns ───────────────────────────────────────────
 
@@ -218,11 +223,17 @@ export class ImportanceScorer {
 export interface IncrementalConfig {
   chunkSize: number;
   minKeep: number;
+  /** M3.1: share of targetTokens the newest-message keep set may use. Default 0.4. */
+  keepBudgetRatio: number;
+  /** M3.1: hard bottom of the keep set. Default 2. */
+  minKeepFloor: number;
 }
 
 export const DEFAULT_INCREMENTAL_CONFIG: IncrementalConfig = {
   chunkSize: 100,
   minKeep: 20,
+  keepBudgetRatio: DEFAULT_KEEP_CONFIG.keepBudgetRatio,
+  minKeepFloor: DEFAULT_KEEP_CONFIG.minKeepFloor,
 };
 
 export interface CompressionChunk {
@@ -347,23 +358,22 @@ export class IncrementalCompressor {
     offset: number
   ): CompressionResult {
     const totalMsgs = messages.length;
-    const minKeep = Math.min(this.config.minKeep, totalMsgs);
-    const keepSet = new Set<number>();
+    // M3.1 (task book §5.1): same dual constraint as the engine and the semantic
+    // compressor — count cap AND share-of-budget cap, never summary-only.
+    const keepConfig = resolveKeepConfig({
+      minKeep: this.config.minKeep,
+      keepBudgetRatio: this.config.keepBudgetRatio,
+      minKeepFloor: this.config.minKeepFloor,
+    });
+    const selection = selectNewestWithinBudget(msgTokens, budget, keepConfig, offset);
+    const keepSet = new Set<number>(selection.indices);
 
-    // Always keep the newest minKeep messages
-    let newestTokens = 0;
-    for (let i = totalMsgs - minKeep; i < totalMsgs; i++) {
-      keepSet.add(i + offset);
-      newestTokens += msgTokens[i] || 0;
-    }
-
-    const remainingBudget = budget - newestTokens;
+    const remainingBudget = Math.max(0, budget - selection.tokens);
 
     // Score older messages and pick high-importance ones within budget
     const scored = importance
       .map((imp, i) => ({ ...imp, tokens: msgTokens[i] || 0, actualIndex: i + offset }))
       .filter((s) => !keepSet.has(s.actualIndex))
-      .slice(0, totalMsgs - minKeep)
       .sort((a, b) => b.score - a.score);
 
     let usedBudget = 0;

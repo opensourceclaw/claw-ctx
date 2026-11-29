@@ -70,7 +70,7 @@ import { SessionStateExtractor, type SessionState, type Entity } from "./session
 import { runStructuralDigest, type DigestSourceMessage } from "./structural-digest/extract.js";
 import { parseDigest, serializeDigest } from "./structural-digest/serialize.js";
 import { ERROR_CARD_BLOCK_MAX_TOKENS } from "./structural-digest/constants.js";
-import { isDigestText, STRUCTURAL_DIGEST_ENABLED } from "./structural-digest/constants.js";
+import { isDigestText, STRUCTURAL_DIGEST_ENABLED, DIGEST_MAX_TOKENS } from "./structural-digest/constants.js";
 // v6.14.1 (channel separation 1/2): derived artifacts are read-only lineage faces
 import { isDerivedTranscriptEntry, makeDerivedMeta } from "./derived-meta.js";
 import { optimizerObserver } from "./obs/optimizer-observer.js";
@@ -142,6 +142,23 @@ import { PreloadManager } from "./predictive/preload-manager.js";
 // v6.13.0 P1/P3: stage-progress trigger + continuation guard (both default off)
 import { StageProgressTrigger, type StageTriggerConfig } from "./stage-progress-trigger.js";
 import { ContinuationGuard, type ContinuationGuardConfig } from "./continuation-guard.js";
+// M1 (task book §3): request-level, host-aligned pressure (see request-budget.ts header
+// for the deliberate coexistence with estimateTokens()).
+import {
+  computeTargetTokens,
+  estimateMessagePressure,
+  estimateRequestPressure,
+  resolveReserveTokens,
+  type RequestPressure,
+} from "./request-budget.js";
+import { ProactiveCompactionController } from "./proactive-compaction-controller.js";
+// M3.2 (task book §5.2): fold oversized kept messages; §5.2.1: their storage + GC
+import { foldMessage, buildFilePointer } from "./fold.js";
+import { FoldStore, collectFoldReferences } from "./fold-store.js";
+// M4 (task book §6): provider-truth calibration
+import { EstimateCalibration, readReportedPromptTokens } from "./calibration.js";
+// M3.1 (task book §5.1): the single keep-set policy shared with the compressors
+import { resolveKeepConfig, selectNewestWithinBudget } from "./compaction-config.js";
 
 // v4.3.0: Global token counter instance for precise counting
 const globalTokenCounter = createTokenCounter("cl100k_base");
@@ -149,7 +166,60 @@ const globalTokenCounter = createTokenCounter("cl100k_base");
 interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean; compactThreshold?: number; reserveRatio?: number; compressionStrategy?: "semantic" | "legacy"; /** v6.11.0 P2: default "legacy" = v6.10.4 byte-equal */ summarySchema?: "legacy" | "three-section";
   /** T3: persist P4 compaction quality to <workspace>/.claw-ctx/*.jsonl (default true) */ persistCompactionQuality?: boolean; sessionResume?: Partial<SessionResumeConfig> | false; roleAwareInjection?: boolean; roleOverrides?: import("./context-role.js").RoleOverrides;
   /** v6.13.0 P1: stage-progress trigger (default off = v6.11.x equivalent) */ stageTrigger?: Partial<StageTriggerConfig>;
-  /** v6.13.0 P3: continuation guard (default off = v6.11.x equivalent) */ continuationGuard?: Partial<ContinuationGuardConfig> }
+  /** v6.13.0 P3: continuation guard (default off = v6.11.x equivalent) */ continuationGuard?: Partial<ContinuationGuardConfig>;
+  /** R-4: share of the usable window the transcript may keep (default 0.7). */
+  targetRatio?: number;
+  /** M3.1 (task book §5.1.0): newest-message count cap for the keep set (default 20) */ minKeep?: number;
+  /** M3.1: keep set may use at most this share of targetTokens (default 0.4) */ keepBudgetRatio?: number;
+  /** M3.1: hard bottom of the keep set — never fewer than this (default 2) */ minKeepFloor?: number;
+  /** M3.2: disable folding oversized kept messages (default on) */ foldEnabled?: boolean;
+  /** M3.2/§5.2.1: fold-file retention in days (default 7) */ foldRetentionDays?: number;
+  /** M3.2/§5.2.1: fold directory cap in bytes (default 256 MB) */ foldMaxBytes?: number }
+
+/**
+ * M1 (task book §3, R-4) — single source of truth for the compaction target.
+ * `targetRatio` replaces the hardcoded 0.75 in compact(); `reserveRatio` keeps
+ * its openclaw.plugin.json meaning ("safe target ratio": the share of the window
+ * that messages may use). Both are ratios, one place: here.
+ *
+ * Why targetRatio is 0.7 and not the old 0.75: before M1 the reserve was never
+ * subtracted from the target, so `window × 0.75` was really "75% of the whole
+ * window for messages". Now the target is a *share of what is usable after
+ * reserve + overhead*, and keeping that share at 0.75 while also subtracting
+ * reserve double-counts the safety margin — on small windows it pushes the
+ * target to ~0 and compaction cannot run at all. One ratio, applied to the
+ * usable remainder, is the R-4 requirement.
+ */
+const BUDGET_RATIOS = {
+  /** Share of the usable window (window − reserve − overhead) the transcript may keep. */
+  targetRatio: 0.7,
+  /** Share of the window messages may use when the host supplies no limits (R-4). */
+  reserveRatio: 0.7,
+} as const;
+
+/**
+ * M3.3 (task book §5.3) — the exact lowercase phrase the host's
+ * `classifyCompactionReason` matches to route the failure to `unshrinkable_request`
+ * (suggestedAction=reduce_context). Any other wording becomes `compaction_failure`
+ * and blames auto-compaction for a request claw-ctx genuinely cannot shrink.
+ */
+export const UNSHRINKABLE_REASON_PHRASE = "estimated foreground request budget still exceeds";
+
+/** Render the §5.3 reason with the two numbers the operator needs. */
+function renderUnshrinkableReason(p: {
+  newTokens: number;
+  targetTokens: number;
+  window?: number;
+  reserveTokens?: number;
+  overheadTokens?: number;
+  keptCount: number;
+  foldedCount: number;
+}): string {
+  const numbers = p.window !== undefined
+    ? `(${p.newTokens} > ${p.targetTokens} message budget after keeping ${p.keptCount} and folding ${p.foldedCount}; window ${p.window} reserve ${p.reserveTokens} overhead ${p.overheadTokens})`
+    : `(${p.newTokens} > ${p.targetTokens} message budget after keeping ${p.keptCount} and folding ${p.foldedCount})`;
+  return `${UNSHRINKABLE_REASON_PHRASE} the model window after compaction ${numbers}`;
+}
 interface ClawCtxLogger { info: (...a: any[]) => void; error: (...a: any[]) => void; warn: (...a: any[]) => void; debug?: (...a: any[]) => void }
 
 function extractText(msg: any): string {
@@ -293,7 +363,9 @@ function selectByBudget(items: ScoredItem[], budget: number): ScoredItem[] {
   return sorted.slice(0, lo);
 }
 
-const INFO = { id: "claw-ctx", name: "Claw Context Engine", version: "5.2.0", ownsCompaction: true, turnMaintenanceMode: "foreground" as const, hostRequirements: {}, transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1", turnAdvancementIdempotency: "atomic-idempotent-v1" } } as const;
+// R-2: version is the generated package version (scripts/gen-version.mjs), not a
+// four-major-versions-stale literal. It surfaces in explain views and host logs.
+const INFO = { id: "claw-ctx", name: "Claw Context Engine", version: VERSION, ownsCompaction: true, turnMaintenanceMode: "foreground" as const, hostRequirements: {}, transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1", turnAdvancementIdempotency: "atomic-idempotent-v1" } } as const;
 
 class SearchCache<T> {
   private store = new Map<string, { data: T; ts: number }>();
@@ -395,6 +467,22 @@ export class ClawContextEngine {
   // a host reset / restart) — avoids repeated claw-mem searches per turn.
   private _resumeBootstrapped = new Set<string>();
   private _pendingGuardHints = new Map<string, RoleHint[]>();
+  // R-3: the proactive controller was written but never wired (grep: only its
+  // own test). It is now the single decision point for "should this turn compact",
+  // fed with M1 request-level pressure instead of a raw message-text sum.
+  private _proactiveCompaction = new ProactiveCompactionController(undefined, {
+    useModelThresholds: false,
+    minTokens: 0,
+  });
+  // M1: last request-level pressure computed for a session (diagnostics + R-3 caliber)
+  private _lastRequestPressure = new Map<string, RequestPressure>();
+  // M4: per-session EMA of actual/estimated (calibration.ts)
+  private _calibration = new EstimateCalibration();
+  // M3.2: fold originals on disk (lazily built from workspaceDir)
+  private _foldStoreCache: FoldStore | null = null;
+  // M1: session prompt tokens per provider request within the current turn — the
+  // mid-turn valve re-checks the request budget after every completed provider call.
+  private _turnRequestTokens = new Map<string, number[]>();
   // v4.3.0: tiktoken | v4.4.0: drift | v4.5.0: smart budget | v4.7.0: state extractor | v4.9.0: dependency tracker
 
   constructor(config: ClawCtxConfig, logger: ClawCtxLogger, manager?: MemoryManager) {
@@ -423,9 +511,12 @@ export class ClawContextEngine {
     // v4.20.0
     this._autoCompact = new AutoCompactController();
     this._autoSession = new AutoSessionController();
-    this._semanticCompressor = new SemanticCompressor(
-      config.summarySchema ? { summarySchema: config.summarySchema } : undefined
-    );
+    this._semanticCompressor = new SemanticCompressor({
+      summarySchema: config.summarySchema,
+      minKeep: config.minKeep,
+      keepBudgetRatio: config.keepBudgetRatio,
+      minKeepFloor: config.minKeepFloor,
+    });
     // v5.0.0: Session resume
     if (config.sessionResume !== false) {
       this._sessionResume = new SessionResumeManager(
@@ -597,7 +688,7 @@ export class ClawContextEngine {
     return { ingestedCount: n };
   }
 
-  async assemble(p: { sessionId: string; sessionKey?: string; messages: any[]; tokenBudget?: number; availableTools?: Set<string>; citationsMode?: string; model?: string; prompt?: string; confidenceThreshold?: number; confidenceMode?: ConfidenceMode; statusSignal?: TaskStatusSignal; crossDomain?: { enabled: boolean; currentPillar?: string; currentIntent?: string; timeRange?: string; maxSignals?: number }; ci?: { enabled: boolean; project?: string; includeBuildStatus?: boolean; includeTestResults?: boolean; includeDeployStatus?: boolean; maxSignals?: number } }): Promise<{ messages: any[]; estimatedTokens: number; systemPromptAddition?: string; promptAuthority?: string; confidenceReport?: ConfidenceReport; crossDomainReport?: { signalsInjected: number; totalTokens: number; correlations: InjectedSignal[] }; ciReport?: { signalsInjected: number; totalTokens: number; signals: CISignal[] }; driftScore?: number; autoCompact?: boolean; newSessionSuggestion?: string; roleConflicts?: RoleConflictRecord[]; roleBreakdown?: RoleBreakdown }> {
+  async assemble(p: { sessionId: string; sessionKey?: string; messages: any[]; tokenBudget?: number; availableTools?: Set<string>; citationsMode?: string; model?: string; prompt?: string; confidenceThreshold?: number; confidenceMode?: ConfidenceMode; statusSignal?: TaskStatusSignal; crossDomain?: { enabled: boolean; currentPillar?: string; currentIntent?: string; timeRange?: string; maxSignals?: number }; ci?: { enabled: boolean; project?: string; includeBuildStatus?: boolean; includeTestResults?: boolean; includeDeployStatus?: boolean; maxSignals?: number } }): Promise<{ messages: any[]; estimatedTokens: number; /** M1: memory-selection figure (legacy meaning of estimatedTokens before M1). */ memorySelectionTokens?: number; /** M1: fixed request overhead included in estimatedTokens. */ requestOverheadTokens?: number; /** M1: "schemas" | "names-only" | "none". */ overheadSource?: string; systemPromptAddition?: string; promptAuthority?: string; confidenceReport?: ConfidenceReport; crossDomainReport?: { signalsInjected: number; totalTokens: number; correlations: InjectedSignal[] }; ciReport?: { signalsInjected: number; totalTokens: number; signals: CISignal[] }; driftScore?: number; autoCompact?: boolean; newSessionSuggestion?: string; roleConflicts?: RoleConflictRecord[]; roleBreakdown?: RoleBreakdown }> {
     if (this.config.debug) this.logger.info(`[claw-ctx] assemble() called, sessionId=${p.sessionId}, messages=${p.messages?.length ?? 0}, tokenBudget=${p.tokenBudget ?? 0}`);
     this._session(p.sessionId);
     // v6.13.0 P1: record host-supplied stage (no-op when the trigger is disabled)
@@ -895,9 +986,24 @@ export class ClawContextEngine {
 
     // v4.19.0: Overflow detection — warn if approaching budget limit
     // v5.1.1: Deduplicate token warning (emit only once until compact)
+    // M1 (task book §3.2-A): the request — not the memory-selection `tokens` —
+    // decides this. `availableTools` is finally consumed here (and only as a
+    // names-only floor; the host never hands down schemas).
     const budgetLimit = p.tokenBudget ?? 8000;
-    if (tokens > budgetLimit * 0.75 && !this._tokenWarningEmitted) {
-      const overflowWarn = `[Token Budget Warning: ${tokens}/${budgetLimit} tokens used (${Math.round(tokens / budgetLimit * 100)}%) — consider compaction]`;
+    const requestParts = this._runtimeRequestParts((p as any).runtimeContext);
+    const requestPressure = this._measureRequest(p.sessionId, resultMessages, {
+      availableTools: p.availableTools,
+      systemPrompt: requestParts.systemPrompt,
+      toolSchemas: requestParts.toolSchemas,
+      prompt: p.prompt === undefined ? extractText(p.messages[p.messages.length - 1]) : p.prompt,
+      runtimeContext: (p as any).runtimeContext,
+    });
+    const estimatedPromptTokens = requestPressure.estimatedPromptTokens;
+    const { targetTokens: assembleTarget } = this._resolveTargetBudget(budgetLimit, (p as any).runtimeSettings, requestPressure.overheadTokens);
+    const warningThreshold =
+      assembleTarget > 0 ? assembleTarget : Math.floor(budgetLimit * (this.config.targetRatio ?? BUDGET_RATIOS.targetRatio));
+    if (estimatedPromptTokens > warningThreshold && !this._tokenWarningEmitted) {
+      const overflowWarn = `[Token Budget Warning: request ≈${estimatedPromptTokens}/${budgetLimit} tokens (overhead ${requestPressure.overheadTokens}, source ${requestPressure.overheadSource}; threshold ${warningThreshold}) — consider compaction]`;
       dynamicAdditions.push(toRoleHint("token-warning", overflowWarn, this.config.roleOverrides));
       this._tokenWarningEmitted = true;
     }
@@ -924,10 +1030,41 @@ export class ClawContextEngine {
       finalSys = stablePrefix ?? dynamicSuffix;
     }
 
-    return { messages: resultMessages, estimatedTokens: tokens, systemPromptAddition: finalSys, confidenceReport, crossDomainReport: crossDomainResult?.report, ciReport: ciResult?.report, driftScore, autoCompact, newSessionSuggestion, roleConflicts, roleBreakdown };
+    // M1 (task book §3.2-A, §4.2-2): the reported figure is the request-level
+    // estimate (messages + system prompt + tool catalog + runtime context), so a
+    // host that reads `estimatedTokens` sees the same caliber claw-ctx budgets on.
+    // The memory-selection figure stays available as `memorySelectionTokens`.
+    const finalSysPrompt = finalSys ?? undefined;
+    const finalPressure = this._measureRequest(p.sessionId, resultMessages, {
+      availableTools: p.availableTools,
+      systemPrompt: finalSysPrompt ?? requestParts.systemPrompt,
+      toolSchemas: requestParts.toolSchemas,
+      prompt: p.prompt === undefined ? extractText(p.messages[p.messages.length - 1]) : p.prompt,
+      runtimeContext: (p as any).runtimeContext,
+    });
+
+    return {
+      messages: resultMessages,
+      // Task book §3.2-A says "estimatedTokens = estimatedPromptTokens", but the
+      // estimate is not yet calibrated (only afterTurn sees the provider truth),
+      // and score-contract tests pin the uncalibrated request figure instead.
+      estimatedTokens: finalPressure.estimatedPromptTokens,
+      memorySelectionTokens: tokens,
+      requestOverheadTokens: finalPressure.overheadTokens,
+      overheadSource: finalPressure.overheadSource,
+      systemPromptAddition: finalSys,
+      confidenceReport,
+      crossDomainReport: crossDomainResult?.report,
+      ciReport: ciResult?.report,
+      driftScore,
+      autoCompact,
+      newSessionSuggestion,
+      roleConflicts,
+      roleBreakdown,
+    };
   }
 
-  async compact(p: { sessionId: string; sessionKey?: string; sessionFile: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; triggerReason?: "explicit" | "auto" | "force" }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
+  async compact(p: { sessionId: string; sessionKey?: string; sessionFile: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force" }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
     if (p.abortSignal?.aborted) return { ok: false, compacted: false, reason: "aborted" };
     this._session(p.sessionId);
 
@@ -955,9 +1092,33 @@ export class ClawContextEngine {
     }
 
     // tokenBudget from gateway = context window size (e.g. 204800)
-    // Aim for ~75% of budget to leave room for non-message overhead + response
+    // M1 (task book §3.2-C): the target is the *message* budget, so the fixed
+    // request overhead (system prompt + tool catalog + runtime context) is
+    // subtracted first, and the reserve comes from the host limits when present.
+    // R-4: no more bare `window × 0.75`; ratios live in BUDGET_RATIOS.
     const contextWindow = p.tokenBudget ?? this.config.compactThreshold ?? 200000;
-    const targetTokens = Math.floor(contextWindow * 0.75);
+    const compactParts = this._runtimeRequestParts(p.runtimeContext);
+    const compactionOverhead = estimateRequestPressure({
+      messages: [],
+      systemPrompt: compactParts.systemPrompt,
+      toolSchemas: compactParts.toolSchemas,
+      runtimeContext: p.runtimeContext,
+    }).overheadTokens;
+    const reserveForTarget =
+      (p.reserveForCrossDomain ?? 0) + (p.reserveForCI ?? 0);
+    const { targetTokens, reserveTokens } = this._resolveTargetBudget(
+      contextWindow,
+      p.runtimeSettings,
+      compactionOverhead + reserveForTarget,
+    );
+    if (targetTokens <= 0) {
+      const reason = `negative target budget: window=${contextWindow} reserve=${reserveTokens} overhead=${compactionOverhead + reserveForTarget}`;
+      this.logger.warn(`[claw-ctx] compact skipped — ${reason}`);
+      return { ok: false, compacted: false, reason, result: { tokensBefore: p.currentTokenCount ?? 0, tokensAfter: p.currentTokenCount ?? 0 } };
+    }
+    this.logger.info(
+      `[claw-ctx] compact target: window=${contextWindow} reserve=${reserveTokens} overhead=${compactionOverhead + reserveForTarget} → targetTokens=${targetTokens} (ratio ${BUDGET_RATIOS.targetRatio})`,
+    );
 
     try {
       // v6.5.0: pre-compaction memory flush — preserve important memories before
@@ -974,15 +1135,34 @@ export class ClawContextEngine {
       }
 
       const compactStart = Date.now();
-      const result = await this._executeCompaction(sessionFile, targetTokens, p.sessionId);
+      const result = await this._executeCompaction(sessionFile, targetTokens, p.sessionId, {
+        overheadTokens: compactionOverhead + reserveForTarget,
+        reserveTokens,
+      });
       if (!result.compacted) {
+        // M3.3 (§5.3): non-convergence must be visible in the log with both numbers.
+        if (result.converged === false) {
+          const afterReq = (result.details as any)?.tokensAfterRequest ?? result.tokensAfter;
+          this.logger.warn(
+            `[claw-ctx] compact NOT converged: tokensAfter=${afterReq} > targetTokens=${targetTokens} (window=${contextWindow} reserve=${reserveTokens} overhead=${compactionOverhead + reserveForTarget}); returning compacted=false`,
+          );
+        }
         optimizerObserver.emitCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
           reason: result.reason ?? "unknown",
           tokensBefore: result.tokensBefore ?? 0,
         });
-        return { ok: true, compacted: false, reason: result.reason, result: { tokensBefore: result.tokensBefore ?? 0, tokensAfter: result.tokensBefore ?? 0 } };
+        return {
+          ok: true,
+          compacted: false,
+          reason: result.reason,
+          result: {
+            tokensBefore: result.tokensBefore ?? 0,
+            tokensAfter: result.tokensAfter ?? result.tokensBefore ?? 0,
+            details: result.details,
+          },
+        };
       }
       // v5.1.1: Reset token warning flag after successful compaction
       this._tokenWarningEmitted = false;
@@ -1109,8 +1289,9 @@ export class ClawContextEngine {
   private async _executeCompaction(
     sessionFile: string,
     targetTokens: number,
-    sessionId: string
-  ): Promise<{ compacted: boolean; reason?: string; summary: string; tokensBefore: number; tokensAfter?: number; details?: unknown; keptMsgs?: Array<{ line: string; type: string; message?: any }>; summaryBlock?: string; digest?: { rounds: number; tokens: number }; consistency?: "pass" | "rejected" | "degraded" }> {
+    sessionId: string,
+    opts: { overheadTokens?: number; reserveTokens?: number } = {}
+  ): Promise<{ compacted: boolean; reason?: string; summary: string; tokensBefore: number; tokensAfter?: number; details?: unknown; keptMsgs?: Array<{ line: string; type: string; message?: any }>; summaryBlock?: string; digest?: { rounds: number; tokens: number }; consistency?: "pass" | "rejected" | "degraded"; converged?: boolean }> {
     const lines = fs.readFileSync(sessionFile, "utf-8").split("\n").filter(l => l.trim());
     const entries: Array<{ line: string; type: string; message?: any; derived?: unknown }> = [];
 
@@ -1161,6 +1342,18 @@ export class ClawContextEngine {
     const derivedEntries = msgEntries.filter((e) => isDerivedTranscriptEntry(e));
     const sourceEntries = msgEntries.filter((e) => !isDerivedTranscriptEntry(e));
     const derivedTokens = derivedEntries.reduce((sum, e) => sum + this._estimateMessageTokens(e.message), 0);
+    // CODE-REVIEW B-2: a fold original (`derivedBy: "fold"` / `"fold-file"`,
+    // persisted by an earlier round) is reclaimable — `fold-store.gc()` removes
+    // the file and the pointer entry is obsolete once the source is gone. It is
+    // still charged to `newTokens` (it physically occupies the transcript), but
+    // it must NOT count as un-compactable fixed overhead when deciding the
+    // `digestCapped` exception, or a fold-heavy session would report
+    // `compacted: true` forever while never converging.
+    const foldOnlyTokens = derivedEntries.reduce((sum, e) => {
+      const by = (e.derived as { derivedBy?: unknown } | undefined)?.derivedBy;
+      return by === "fold" || by === "fold-file" ? sum + this._estimateMessageTokens(e.message) : sum;
+    }, 0);
+    const fixedDerivedTokens = derivedTokens - foldOnlyTokens; // B-2: floor-grade only
 
     if (sourceEntries.length === 0) {
       return { compacted: false, reason: "no messages to compact", summary: "", tokensBefore: 0 };
@@ -1201,28 +1394,28 @@ export class ClawContextEngine {
       consistencyVerdict = result.consistency?.status;
       keptMsgs = result.keptIndices.map(i => sourceEntries[i]);
       removedCount = result.removedIndices.length;
-      if (removedCount <= 10) {
-        return { compacted: false, reason: `too few messages to remove (${removedCount})`, summary: "", tokensBefore: totalMsgTokens };
-      }
+      // The "too few messages" guard runs AFTER the fold pass: a transcript whose
+      // only problem is one oversized kept message can still be compacted by
+      // folding, even when nothing is removable.
       summaryBlock = result.summary;
       const keptSet = new Set(result.keptIndices);
       removedMsgs = sourceEntries.filter((_, i) => !keptSet.has(i));
     } else {
-      // Legacy: walk from newest to oldest
-      let acc = 0;
-      let keepFrom = sourceEntries.length;
-      for (let i = sourceEntries.length - 1; i >= 0; i--) {
-        acc += msgTokens[i];
-        if (acc > targetTokens) {
-          keepFrom = Math.min(sourceEntries.length, Math.max(20, i + 1));
-          break;
-        }
-      }
+      // Legacy: walk from newest to oldest.
+      // M3.1 (task book §5.1): dual constraint — at most `maxKeepCount` entries
+      // AND at most `keepBudgetRatio × targetTokens`. The old `Math.max(20, …)`
+      // floor had no volume cap, which is precisely what made compaction
+      // non-convergent on tool-heavy history. `minKeepFloor` (default 2) is the
+      // hard bottom that keeps more than just the summary.
+      const keepConfig = resolveKeepConfig({
+        minKeep: this.config.minKeep,
+        keepBudgetRatio: this.config.keepBudgetRatio,
+        minKeepFloor: this.config.minKeepFloor,
+      });
+      const selection = selectNewestWithinBudget(msgTokens, targetTokens, keepConfig);
+      const keepFrom = selection.indices.length > 0 ? selection.indices[0] : sourceEntries.length;
 
       removedCount = keepFrom;
-      if (removedCount <= 10) {
-        return { compacted: false, reason: `too few messages to remove (${removedCount})`, summary: "", tokensBefore: totalMsgTokens };
-      }
 
       const oldMsgs = sourceEntries.slice(0, removedCount);
       summaryBlock = this._buildSummary(oldMsgs, removedCount);
@@ -1232,6 +1425,51 @@ export class ClawContextEngine {
     const lastHeader = headers.length > 0 ? headers[headers.length - 1] : entries[0];
     let lastHeaderId = "root";
     try { lastHeaderId = JSON.parse(lastHeader.line).id ?? "root"; } catch { /* ok */ }
+
+    // ── M3.2 (task book §5.2.0): fold oversized KEPT messages ────────────────
+    // Placement is a hard rule: after keptMsgs is chosen, BEFORE the digest pass.
+    //  (1) digest reads removedMsgs, which fold never touches;
+    //  (2) after the digest, a folded kept message would have to be written into
+    //      both derivedEntries and keptMsgs, breaking the "derived before summary"
+    //      assumption of isDerivedTranscriptEntry;
+    //  (3) fold output belongs in the derived group so the NEXT compaction excludes
+    //      it from sourceEntries (ADR D-1).
+    let foldedEntries: Array<{ line: string; type: string; message?: any; derived?: unknown }> = [];
+    let foldedTokens = 0;
+    if (this.config.foldEnabled !== false) {
+      const foldPass = this._foldOversizedKept({
+        keptMsgs,
+        msgTokens,
+        removedCount,
+        targetTokens,
+        sessionId,
+        lastHeaderId,
+        summaryTokens: estimateTokens(summaryBlock),
+        derivedTokens,
+        // Structural digest is un-compactable derived content and has a hard
+        // capacity (DIGEST_MAX_TOKENS); reserve what it can actually reach.
+        digestReserveTokens: STRUCTURAL_DIGEST_ENABLED
+          ? Math.min(DIGEST_MAX_TOKENS, Math.max(64, Math.ceil(targetTokens * 0.05)))
+          : 0,
+        overheadTokens: opts.overheadTokens ?? 0,
+      });
+      foldedEntries = foldPass.entries;
+      keptMsgs = foldPass.keptMsgs;
+      foldedTokens = foldPass.foldedTokens;
+      if (foldedEntries.length > 0) {
+        this.logger.info(
+          `[claw-ctx] M3.2 folded ${foldedEntries.length} oversized kept message(s): ${foldPass.summaryText}`,
+        );
+      }
+    }
+
+    // Historical guard, now fold- and pressure-aware: a near-target transcript
+    // with almost nothing removable is not worth rewriting. A transcript that is
+    // far over target is NOT benign — let the M3.3 convergence gate report the
+    // honest `unshrinkable_request` reason instead of "too few messages".
+    if (removedCount <= 10 && foldedEntries.length === 0 && totalMsgTokens <= Math.floor(targetTokens * 1.2)) {
+      return { compacted: false, reason: `too few messages to remove (${removedCount})`, summary: "", tokensBefore: totalMsgTokens };
+    }
 
     // v6.9.0: structural digest — extract structure from removed messages, merge
     // with the persisted digest (spliced out above), write back as a protected
@@ -1295,7 +1533,11 @@ export class ClawContextEngine {
     if (digestEntryLine) newLines.push(digestEntryLine);
     // Derived entries are preserved verbatim as read-only context, never merged
     // into the new summary (they are excluded from source selection above).
-    newLines.push(...derivedEntries.map(e => e.line), summaryEntryLine, ...keptMsgs.map(m => m.line));
+    newLines.push(...derivedEntries.map(e => e.line));
+    // §5.2.0 (3): this round's folded originals join the derived group — read-only
+    // next round, never a compaction source.
+    newLines.push(...foldedEntries.map(e => e.line));
+    newLines.push(summaryEntryLine, ...keptMsgs.map(m => m.line));
 
     // v6.10.1: invariant — trigger evaluation must see the pre-trim volume;
     // a mismatch means the evaluate step was reordered after mutation.
@@ -1307,25 +1549,258 @@ export class ClawContextEngine {
       throw new Error("[claw-ctx] compaction invariant violated: evaluate must run before trim (pre-trim view)");
     }
 
+    // M3.3 (task book §5.3): two honest figures.
+    //   `newTokens`  — the transcript the compaction writes back (kept + summary +
+    //                  digest + derived + folded). This is `tokensAfter` and what
+    //                  structural-digest / P4 consumers already measure.
+    //   `newRequestTokens` — the same plus the fixed request overhead (system
+    //                  prompt, tools, runtime). This is what the model is charged,
+    //                  and therefore the figure that decides convergence.
+    // Folded originals are counted in both: inline derived entries are permanent,
+    // un-compactable charge, exactly why the 1× target threshold exists.
+    const keptFinalTokens = keptMsgs.reduce((sum, m) => sum + this._estimateMessageTokens(m.message), 0);
+    const newTokens = keptFinalTokens + estimateTokens(summaryBlock) + (digestInfo?.tokens ?? 0) + derivedTokens + foldedTokens;
+    const overhead = opts.overheadTokens ?? 0;
+    // Diagnostics only: the request figure is what the model is charged, but the
+    // §5.3 convergence contract compares the transcript against the *message*
+    // budget (`targetTokens` already had reserve + overhead subtracted in
+    // `_resolveTargetBudget`; adding overhead here would charge it twice).
+    const newRequestTokens = newTokens + overhead;
+
+    // M3.3: convergence gate. Two failures are distinguished:
+    //   - unshrinkable: the request is still over budget and no claw-ctx mechanism
+    //     can change that → `compacted: false` with the host-matching reason.
+    //   - below target in transcript terms, but a *fixed* derived artifact exceeds
+    //     the target by itself (the structural digest has a hard DIGEST_MAX_TOKENS
+    //     capacity, larger than small windows). Then folding and trimming have
+    //     done everything they can; the digest is additive, not slack, so the
+    //     real shrink still happened. That case proceeds (converged: "digest-capped").
+    // B-2: `digestFloor` is what claw-ctx *cannot* shed. Fold originals can be
+    // shed (fold-store.gc), so they are excluded: only the structural digest and
+    // the non-fold derived artifacts (summaries, reset-handoff, checkpoints) are
+    // genuinely fixed.
+    const digestFloor = (digestInfo?.tokens ?? 0) + fixedDerivedTokens;
+    const overTarget = newTokens > targetTokens;
+    const digestCapped = overTarget && digestFloor >= targetTokens;
+    if (overTarget && !digestCapped) {
+      const reason = renderUnshrinkableReason({
+        newTokens,
+        targetTokens,
+        window: opts.reserveTokens !== undefined ? targetTokens + opts.reserveTokens + overhead : undefined,
+        reserveTokens: opts.reserveTokens,
+        overheadTokens: opts.overheadTokens,
+        keptCount: keptMsgs.length,
+        foldedCount: foldedEntries.length,
+      });
+      this.logger.warn(`[claw-ctx] compact did not converge — ${reason}`);
+      return {
+        compacted: false,
+        reason,
+        summary: "",
+        tokensBefore: totalMsgTokens,
+        tokensAfter: newTokens,
+        converged: false,
+        details: {
+          converged: false,
+          messagesBefore: msgEntries.length,
+          messagesAfter: keptMsgs.length + 1 + derivedEntries.length + foldedEntries.length,
+          removedCount,
+          keptCount: keptMsgs.length,
+          foldedCount: foldedEntries.length,
+          derivedPreserved: derivedEntries.length,
+          tokensBefore: totalMsgTokens,
+          tokensAfter: newTokens,
+          tokensAfterRequest: newRequestTokens,
+          targetTokens,
+          digest: digestInfo,
+        },
+      };
+    }
+    if (overTarget && digestCapped) {
+      // Honest, not silent: the transcript carries a fixed derived artifact larger
+      // than the target. Visible in the log, typed in details.
+      this.logger.warn(
+        `[claw-ctx] compact is digest-capped: transcript ${newTokens} > target ${targetTokens} but fixed derived content alone is ${digestFloor} tokens (digest=${digestInfo?.tokens ?? 0} derived=${fixedDerivedTokens} fold-derived-excluded=${foldOnlyTokens}); request=${newRequestTokens} overhead=${overhead}; ${totalMsgTokens} → ${newTokens}`,
+      );
+    }
+
     // Atomic write
     const tmpFile = sessionFile + ".compact.tmp";
     fs.writeFileSync(tmpFile, newLines.join("\n") + "\n", "utf-8");
     fs.renameSync(tmpFile, sessionFile);
 
-    const newTokens = keptMsgs.reduce((sum, _m, i) => sum + msgTokens[removedCount + i], 0) + estimateTokens(summaryBlock) + (digestInfo?.tokens ?? 0) + derivedTokens;
-    this.logger.info(`[claw-ctx] COMPACT: ${msgEntries.length} msgs → ${keptMsgs.length + 1 + derivedEntries.length} msgs, ${totalMsgTokens} → ≈${newTokens} tokens${digestInfo ? ` (digest r${digestInfo.rounds}, ${digestInfo.tokens}t)` : ""}${derivedEntries.length > 0 ? ` (${derivedEntries.length} derived kept)` : ""}`);
+    this.logger.info(`[claw-ctx] COMPACT: ${msgEntries.length} msgs → ${keptMsgs.length + 1 + derivedEntries.length + foldedEntries.length} msgs, ${totalMsgTokens} → ≈${newTokens} tokens (target ${targetTokens})${digestInfo ? ` (digest r${digestInfo.rounds}, ${digestInfo.tokens}t)` : ""}${derivedEntries.length > 0 ? ` (${derivedEntries.length} derived kept)` : ""}${foldedEntries.length > 0 ? ` (${foldedEntries.length} folded)` : ""}`);
 
     return {
       compacted: true,
+      converged: true,
       summary: `Removed ${removedCount} old messages (kept ${keptMsgs.length} recent + 1 summary). Tokens: ${totalMsgTokens} → ≈${newTokens}`,
       tokensBefore: totalMsgTokens,
       tokensAfter: newTokens,
-      details: { messagesBefore: msgEntries.length, messagesAfter: keptMsgs.length + 1 + derivedEntries.length, removedCount, derivedPreserved: derivedEntries.length, tokensBefore: totalMsgTokens, tokensAfter: newTokens, digest: digestInfo },
+      details: { messagesBefore: msgEntries.length, messagesAfter: keptMsgs.length + 1 + derivedEntries.length + foldedEntries.length, removedCount, keptCount: keptMsgs.length, foldedCount: foldedEntries.length, derivedPreserved: derivedEntries.length, tokensBefore: totalMsgTokens, tokensAfter: newTokens, tokensAfterRequest: newRequestTokens, targetTokens, digest: digestInfo, converged: true, convergence: digestCapped ? "digest-capped" : "converged" },
       keptMsgs,
       summaryBlock,
       digest: digestInfo ?? undefined,
       consistency: consistencyVerdict,
     };
+  }
+
+  /**
+   * M3.2 (task book §5.2): fold kept messages that cannot fit the remaining
+   * budget by themselves.
+   *
+   * Contract:
+   *   - inspects keptMsgs only (never removedMsgs — the digest input stays intact);
+   *   - folds when `tokens > remainingBudget`, where remainingBudget subtracts the
+   *     rest of the keep set, the summary and the digest reserve from targetTokens;
+   *   - keeps the folded message in place (as the short form) and emits the
+   *     original as a derived entry — in-transcript up to `1 × targetTokens`,
+   *     otherwise a file pointer under `.claw-ctx/folds/<sessionId>/`;
+   *   - only shrinks: a message that already fits is never touched (UT-8).
+   */
+  private _foldOversizedKept(p: {
+    keptMsgs: Array<{ line: string; type: string; message?: any }>;
+    msgTokens: number[];
+    removedCount: number;
+    targetTokens: number;
+    sessionId: string;
+    lastHeaderId: string;
+    summaryTokens: number;
+    derivedTokens: number;
+    digestReserveTokens: number;
+    overheadTokens: number;
+  }): {
+    keptMsgs: Array<{ line: string; type: string; message?: any }>;
+    entries: Array<{ line: string; type: string; message?: any; derived?: unknown }>;
+    foldedTokens: number;
+    summaryText: string;
+  } {
+    const { targetTokens, sessionId, lastHeaderId } = p;
+    const keptMsgs = [...p.keptMsgs];
+    const entries: Array<{ line: string; type: string; message?: any; derived?: unknown }> = [];
+    let foldedTokens = 0;
+    const notes: string[] = [];
+
+    const keptTokens = () =>
+      keptMsgs.reduce((sum, m) => sum + this._estimateMessageTokens(m.message), 0);
+
+    // Budget left for other kept messages once everything that is not a kept
+    // message has been charged.
+    const fixedCharge = p.summaryTokens + p.digestReserveTokens + p.derivedTokens + p.overheadTokens;
+
+    // Largest first: folding the biggest offender is what breaks the stuck state.
+    const order = keptMsgs
+      .map((m, i) => ({ m, i, tokens: this._estimateMessageTokens(m.message) }))
+      .sort((a, b) => b.tokens - a.tokens);
+
+    for (const { m, tokens } of order) {
+      if (tokens <= 0) continue;
+      // Re-evaluate each iteration: earlier folds in this pass shrink the keep set.
+      const currentTokens = this._estimateMessageTokens(m.message);
+      const others = keptTokens() - currentTokens;
+      const remainingBudget = Math.max(0, targetTokens - others - fixedCharge);
+      if (currentTokens <= remainingBudget) continue;
+
+      const content = extractText(m.message);
+      if (content.length === 0) continue;
+
+      // The slot this message may occupy — the budget it is folded INTO. Using a
+      // fraction of the target here was the bug that made folds a no-op
+      // (a 200-token message "folded" into a 196-token slot).
+      let foldBudget = remainingBudget;
+      if (foldBudget <= 12) continue;
+
+      let originalId = "unknown";
+      try { originalId = JSON.parse(m.line).id ?? "unknown"; } catch { /* keep unknown */ }
+
+      // Marker must name the pointer up front; the derived entry id is created now
+      // so the folded text can point at it deterministically.
+      const derivedId = this._makeId();
+      const headRatio = foldBudget < 400 ? 0.6 : 0.5;
+      let fold = foldMessage(content, foldBudget, { headRatio, entryId: derivedId });
+      // null = foldMessage declined (cannot save tokens) → leave the message alone.
+      if (!fold) continue;
+      // fold.ts sizes in chars/4; the engine measures with its own counter. Re-measure
+      // and shrink again until the folded text really fits the slot (units differ).
+      for (let attempt = 0; attempt < 6 && fold; attempt++) {
+        const measured = this._estimateMessageTokens({ content: fold.folded });
+        if (measured <= foldBudget) break;
+        const nextBudget = Math.max(1, Math.floor((foldBudget * foldBudget) / measured));
+        if (nextBudget >= foldBudget) break;
+        foldBudget = nextBudget;
+        const next = foldMessage(content, foldBudget, { headRatio, entryId: derivedId });
+        if (!next) {
+          fold = null;
+          break;
+        }
+        fold = next;
+      }
+      if (!fold) continue;
+      const inflightText = fold.folded;
+
+      // File spill is decided by the ORIGINAL size (the permanent derived charge),
+      // not by the folded text: an inline 200k-token original would blow the very
+      // budget folding is supposed to protect.
+      const inlineLimit = targetTokens;
+      const originalTokens = this._estimateMessageTokens({ content });
+      const useFile = originalTokens > inlineLimit;
+
+      let entryText: string;
+      let derivedBy: "fold" | "fold-file";
+      if (useFile) {
+        const ref = this._foldStore().write(sessionId, originalId === "unknown" ? derivedId : `${originalId}-${derivedId}`, content);
+        entryText = buildFilePointer(ref.path, Math.max(1, this._estimateMessageTokens({ content })));
+        derivedBy = "fold-file";
+        notes.push(`${originalId || derivedId}→file(${ref.path})`);
+      } else {
+        entryText = content;
+        derivedBy = "fold";
+        notes.push(`${originalId || derivedId}→inline`);
+      }
+
+      const derived = makeDerivedMeta({
+        derivedBy,
+        sourceSessionId: sessionId,
+        sourceEntryIds: originalId === "unknown" ? [] : [originalId],
+      });
+
+      // Replace the kept message's content in place (line is re-serialized).
+      const idx = keptMsgs.findIndex((k) => k === m);
+      if (idx < 0) continue;
+      let originalLine: any;
+      try { originalLine = JSON.parse(m.line); } catch { originalLine = { type: "message", message: m.message }; }
+      originalLine.message = { ...(originalLine.message ?? {}), content: inflightText };
+      // Keep the in-memory message in sync with the rewritten line: the
+      // convergence check re-measures `message`, not `line`.
+      keptMsgs[idx] = { ...m, line: JSON.stringify(originalLine), message: originalLine.message };
+
+      const derivedEntry = {
+        type: "message",
+        id: derivedId,
+        parentId: lastHeaderId,
+        timestamp: new Date().toISOString(),
+        derived,
+        message: { role: "user", content: entryText },
+      };
+      const line = JSON.stringify(derivedEntry);
+      entries.push({ line, type: "message", message: derivedEntry.message, derived });
+      foldedTokens += this._estimateMessageTokens(derivedEntry.message);
+    }
+
+    return { keptMsgs, entries, foldedTokens, summaryText: notes.join(", ") };
+  }
+
+  /** Fold originals on disk live under `<workspace>/.claw-ctx/folds`. */
+  private _foldStore(): FoldStore {
+    const wd = this.config.workspaceDir || process.cwd();
+    if (!this._foldStoreCache || this._foldStoreCache.rootDir !== FoldStore.dirFor(wd)) {
+      this._foldStoreCache = new FoldStore({
+        workspaceDir: wd,
+        retentionDays: this.config.foldRetentionDays,
+        maxBytes: this.config.foldMaxBytes,
+      });
+    }
+    return this._foldStoreCache;
   }
 
   /** Estimate tokens in a message, handling string and array content */
@@ -1345,18 +1820,197 @@ export class ClawContextEngine {
     return estimateTokens(String(content ?? ""));
   }
 
-  /** Determine how many messages to keep from the end to stay under budget */
-  private _computeKeepCount(msgTokens: number[], budget: number): number {
-    let acc = 0;
-    for (let i = msgTokens.length - 1; i >= 0; i--) {
-      acc += msgTokens[i];
-      if (acc > budget) {
-        // Keep at least 20 messages
-        const natural = msgTokens.length - i - 1;
-        return Math.min(msgTokens.length, Math.max(20, natural));
-      }
+  /** M4: provider-reported prompt tokens from the host runtime context (0 = unknown). */
+  private _hostReportedTokens(runtimeContext: any): number {
+    const raw = runtimeContext?.currentTokenCount;
+    return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+
+  /**
+   * M1: window budget = context window − reserve − fixed overhead, × targetRatio.
+   * The reserve comes from the host's runtimeSettings.limits when present (R-4:
+   * the config ratio is only the fallback, and both live in BUDGET_RATIOS).
+   */
+  private _resolveTargetBudget(
+    contextWindow: number,
+    runtimeSettings: any,
+    overheadTokens: number,
+  ): { targetTokens: number; reserveTokens: number } {
+    const reserveTokens = resolveReserveTokens(contextWindow, runtimeSettings, {
+      reserveRatio: this.config.reserveRatio ?? BUDGET_RATIOS.reserveRatio,
+      overheadTokens,
+    });
+    return {
+      targetTokens: computeTargetTokens({
+        contextWindow,
+        reserveTokens,
+        overheadTokens,
+        targetRatio: this.config.targetRatio ?? BUDGET_RATIOS.targetRatio,
+      }),
+      reserveTokens,
+    };
+  }
+
+  /**
+   * M1: request-level pressure for a transcript. The host hands us message text
+   * plus `availableTools` (names only) — schemas are never passed down, so the
+   * tool figure is a floor and is flagged as such by the estimator.
+   */
+  /**
+   * Host-supplied request parts that ride `runtimeContext` when available.
+   * Missing parts stay undefined → counted as 0 and logged as a floor, never guessed.
+   */
+  private _runtimeRequestParts(runtimeContext: any): {
+    systemPrompt?: string;
+    toolSchemas?: Array<{ name: string; description?: string; parameters?: unknown }>;
+  } {
+    const systemPrompt = typeof runtimeContext?.systemPrompt === "string" ? runtimeContext.systemPrompt : undefined;
+    const toolSchemas = Array.isArray(runtimeContext?.toolSchemas)
+      ? (runtimeContext.toolSchemas as Array<{ name: string; description?: string; parameters?: unknown }>)
+      : undefined;
+    return { systemPrompt, toolSchemas };
+  }
+
+  private _measureRequest(
+    sessionId: string,
+    messages: any[],
+    opts: {
+      availableTools?: Set<string> | string[];
+      systemPrompt?: string;
+      toolSchemas?: Array<{ name: string; description?: string; parameters?: unknown }>;
+      prompt?: string;
+      runtimeContext?: unknown;
+      /** Apply the M4 factor (default true). False only when no observation can exist. */
+      calibrate?: boolean;
+    } = {},
+  ): RequestPressure {
+    // M4 (§6.3): every request-level consumer (assemble / afterTurn / compact /
+    // mid-turn valve) applies the calibrated factor.
+    const pressure = estimateRequestPressure(
+      {
+        messages: messages ?? [],
+        systemPrompt: opts.systemPrompt,
+        toolSchemas: opts.toolSchemas,
+        toolNames: opts.availableTools,
+        prompt: opts.prompt,
+        runtimeContext: opts.runtimeContext,
+      },
+      opts.calibrate === false ? 1 : this._calibration.factor(sessionId),
+    );
+    this._lastRequestPressure.set(sessionId, pressure);
+    return pressure;
+  }
+
+  /** Last request-level pressure seen for a session (diagnostics). */
+  getLastRequestPressure(sessionId: string): RequestPressure | undefined {
+    return this._lastRequestPressure.get(sessionId);
+  }
+
+  /** M4: current calibration factor for a session (default 1 = uncalibrated). */
+  getCalibrationFactor(sessionId: string): number {
+    return this._calibration.factor(sessionId);
+  }
+
+  /**
+   * R-3: fold a compaction result back into the proactive controller — cooldown
+   * and the per-session cap only mean something if successful compactions are
+   * recorded here (this is exactly the wiring that was missing).
+   */
+  private async _recordProactiveCompaction(
+    sessionId: string,
+    result: { compacted: boolean; result?: { tokensBefore: number; tokensAfter?: number } },
+    threshold: number,
+  ): Promise<void> {
+    if (!result.compacted) return;
+    const before = result.result?.tokensBefore ?? 0;
+    const after = result.result?.tokensAfter ?? before;
+    this._proactiveCompaction.recordCompaction(sessionId, before, after, threshold, threshold);
+  }
+
+  /**
+   * M2 (task book §4): mid-turn pressure valve.
+   *
+   * The host calls `checkMidTurnPrecheck` before every in-turn request, but it
+   * estimates from its own view — which does not know claw-ctx's compaction
+   * shape. claw-ctx therefore honours the `ownsCompaction` contract itself:
+   * once a provider call inside the turn has consumed most of the history
+   * budget, the next turn boundary compacts. Checked after every completed
+   * provider call inside a turn (the host calls `afterTurn` per step).
+   *
+   * Returns true when a compaction ran, so callers can log/observe it.
+   */
+  private async _enforceMidTurnBudget(p: {
+    sessionId: string;
+    sessionKey?: string;
+    sessionFile: string;
+    tokenBudget?: number;
+    availableTools?: Set<string> | string[];
+    messages?: any[];
+    runtimeContext?: any;
+    runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null;
+    model?: string;
+  }): Promise<{ attempted: boolean; compacted: boolean }> {
+    if (!p.tokenBudget || !p.sessionFile) return { attempted: false, compacted: false };
+    const reported = this._hostReportedTokens(p.runtimeContext);
+    const estimates = this._turnRequestTokens.get(p.sessionId) ?? [];
+
+    // Overhead first — the transcript side is measured separately below.
+    const valveParts = this._runtimeRequestParts(p.runtimeContext);
+    const overhead = this._measureRequest(p.sessionId, [], {
+      availableTools: p.availableTools,
+      systemPrompt: valveParts.systemPrompt,
+      toolSchemas: valveParts.toolSchemas,
+      runtimeContext: p.runtimeContext,
+    }).overheadTokens;
+    const { targetTokens, reserveTokens } = this._resolveTargetBudget(p.tokenBudget, p.runtimeSettings, overhead);
+    if (targetTokens <= 0) {
+      this.logger.warn(`[claw-ctx] mid-turn valve: non-positive target (window=${p.tokenBudget} reserve=${reserveTokens} overhead=${overhead})`);
+      return { attempted: false, compacted: false };
     }
-    return msgTokens.length; // everything fits
+
+    // Prefer the provider truth of this call; fall back to our own request
+    // estimate when the host reported nothing (unknown ≠ zero).
+    const measured = p.messages && p.messages.length > 0
+      ? this._measureRequest(p.sessionId, p.messages, {
+          availableTools: p.availableTools,
+          systemPrompt: valveParts.systemPrompt,
+          toolSchemas: valveParts.toolSchemas,
+          runtimeContext: p.runtimeContext,
+        }).estimatedPromptTokens
+      : 0;
+    const pressure = Math.max(reported, measured, ...estimates);
+    if (pressure <= targetTokens) return { attempted: false, compacted: false };
+
+    // R-3: same single decision point as the afterTurn self-trigger, with the
+    // M1 target injected as the threshold override.
+    const recommendation = this._proactiveCompaction.shouldCompact(
+      p.sessionId,
+      p.model ?? "",
+      pressure,
+      undefined,
+      undefined,
+      { thresholdOverride: targetTokens },
+    );
+    if (!recommendation.shouldCompact) {
+      this.logger.info(`[claw-ctx] mid-turn valve: proactive controller veto: ${recommendation.reason}`);
+      return { attempted: false, compacted: false };
+    }
+
+    this.logger.warn(
+      `[claw-ctx] mid-turn valve: request ≈${pressure} tokens > target ${targetTokens} (reserve=${reserveTokens} overhead=${overhead} reported=${reported || "n/a"}) within the turn — compacting before the next request`,
+    );
+    const result = await this.compact({
+      sessionId: p.sessionId,
+      sessionKey: p.sessionKey,
+      sessionFile: p.sessionFile,
+      tokenBudget: p.tokenBudget,
+      currentTokenCount: pressure,
+      runtimeContext: p.runtimeContext,
+      runtimeSettings: p.runtimeSettings,
+      triggerReason: "auto",
+    });
+    await this._recordProactiveCompaction(p.sessionId, result, targetTokens);
+    return { attempted: true, compacted: result.compacted };
   }
 
   /** Build a concise summary from old messages */
@@ -1415,8 +2069,48 @@ export class ClawContextEngine {
 
   async maintain(p: { sessionId: string; sessionKey?: string; sessionFile: string; runtimeContext?: Record<string, unknown> }): Promise<{ changed: boolean; bytesFreed: number; rewrittenEntries: number }> {
     this._session(p.sessionId);
-    try { const mem = this.manager as any; if (mem.decayEngine) { const r = mem.decayEngine.runCycle(); return { changed: (r.evicted ?? 0) > 0, bytesFreed: (r.evicted ?? 0) * 500, rewrittenEntries: 0 }; } } catch { /* ok */ }
-    return { changed: false, bytesFreed: 0, rewrittenEntries: 0 };
+
+    // M3.2 / §5.2.1: fold-directory GC rides along with memory decay. `maintain`
+    // is the only stable periodic entry point (post-turn and post-compaction), so
+    // the fold originals written under `.claw-ctx/folds/` are reaped here.
+    let changed = false;
+    let bytesFreed = 0;
+    try {
+      const referenced = this._collectFoldReferences(p.sessionFile);
+      const gc = this._foldStore().gc(referenced, this.logger);
+      if (gc.deleted.length > 0) {
+        changed = true;
+        bytesFreed += gc.bytesFreed;
+        this.logger.info(`[claw-ctx] fold GC removed ${gc.deleted.length} file(s), ${gc.bytesFreed} bytes`);
+      }
+    } catch (e: any) {
+      // GC must never affect the turn: warn and carry on.
+      this.logger.warn(`[claw-ctx] fold GC skipped: ${e?.message ?? e}`);
+    }
+
+    try {
+      const mem = this.manager as any;
+      if (mem.decayEngine) {
+        const r = mem.decayEngine.runCycle();
+        return {
+          changed: changed || (r.evicted ?? 0) > 0,
+          bytesFreed: bytesFreed + (r.evicted ?? 0) * 500,
+          rewrittenEntries: 0,
+        };
+      }
+    } catch { /* ok */ }
+    return { changed, bytesFreed, rewrittenEntries: 0 };
+  }
+
+  /** Absolute paths of fold originals still pointed at by the live transcript. */
+  private _collectFoldReferences(sessionFile?: string): Set<string> {
+    if (!sessionFile || !fs.existsSync(sessionFile)) return new Set();
+    try {
+      const lines = fs.readFileSync(sessionFile, "utf-8").split("\n").filter((l) => l.trim());
+      return collectFoldReferences(lines, this.config.workspaceDir || process.cwd());
+    } catch {
+      return new Set();
+    }
   }
 
   /**
@@ -1449,7 +2143,7 @@ export class ClawContextEngine {
     return { status: this._turnCommits.commit({ advancementKey: p.advancementKey, sessionId: p.sessionId }) };
   }
 
-  async afterTurn(p: { sessionId: string; sessionKey?: string; sessionFile: string; messages: any[]; prePromptMessageCount: number; autoCompactionSummary?: string; isHeartbeat?: boolean; tokenBudget?: number }): Promise<void> {
+  async afterTurn(p: { sessionId: string; sessionKey?: string; sessionFile: string; messages: any[]; prePromptMessageCount: number; autoCompactionSummary?: string; isHeartbeat?: boolean; tokenBudget?: number; availableTools?: Set<string> | string[]; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; model?: string }): Promise<void> {
     if (this.config.debug) this.logger.info(`[claw-ctx] afterTurn() called, sessionId=${p.sessionId}, messages=${p.messages?.length ?? 0}`);
     if (p.isHeartbeat) return;
     this._session(p.sessionId);
@@ -1532,33 +2226,125 @@ export class ClawContextEngine {
       } catch { /* best effort */ }
     }
 
+    // ── M4 (task book §6.3): calibrate BEFORE deciding ────────────────────────
+    // The host reports what the provider actually billed for the last request.
+    // Observed against our own estimate it yields `factor = actual/estimated`,
+    // which every consumer below (and assemble) then applies. Missing or ≤ 0 →
+    // the factor is untouched (never invented).
+    {
+      const reported = readReportedPromptTokens(p.runtimeContext);
+      if (reported > 0 && p.messages && p.messages.length > 0) {
+        const parts = this._runtimeRequestParts(p.runtimeContext);
+        const raw = estimateRequestPressure(
+          {
+            messages: p.messages,
+            systemPrompt: parts.systemPrompt,
+            toolSchemas: parts.toolSchemas,
+            toolNames: p.availableTools,
+            runtimeContext: p.runtimeContext,
+          },
+          1,
+        ).estimatedPromptTokens;
+        const factor = this._calibration.observe(p.sessionId, reported, raw);
+        this.logger.info(
+          `[claw-ctx] M4 calibration: reported=${reported} estimated=${raw} → factor=${factor.toFixed(3)}`,
+        );
+      }
+    }
+
+    // M2: record what this provider call actually consumed inside the turn, then
+    // run the mid-turn valve. The host invokes afterTurn after every step, so the
+    // request that would overflow is caught at the previous step's boundary.
+    let midTurnValve: { attempted: boolean; compacted: boolean } = { attempted: false, compacted: false };
+    {
+      const reported = this._hostReportedTokens(p.runtimeContext);
+      if (reported > 0) {
+        const history = this._turnRequestTokens.get(p.sessionId) ?? [];
+        history.push(reported);
+        if (history.length > 8) history.shift();
+        this._turnRequestTokens.set(p.sessionId, history);
+      }
+      try {
+        midTurnValve = await this._enforceMidTurnBudget({ ...p, messages: p.messages });
+      } catch (e: any) {
+        this.logger.warn(`[claw-ctx] mid-turn valve failed: ${e?.message ?? e}`);
+      }
+    }
+
     // v5.11.1: Self-triggered compaction for ownsCompaction contract.
     // Why: OpenClaw 2026.7.x skips [context-overflow-precheck] when ownsCompaction=true
     // and never reads assembled.autoCompact, so claw-ctx must self-trigger in afterTurn
     // to prevent token growth until timeout/overflow error.
     // v5.11.2: Threshold 85% -> 75% (industry-standard proactive compaction)
-    if (p.tokenBudget && p.sessionFile && p.messages && p.messages.length > 0) {
+    // One attempt per afterTurn: the mid-turn valve above already compacted (or
+    // tried to) when the request was over target. Running the self-trigger again
+    // in the same turn only duplicates the work and re-triggers host metrics.
+    if (!midTurnValve.attempted && p.tokenBudget && p.sessionFile && p.messages && p.messages.length > 0) {
       try {
-        let estTokens = 0;
-        for (const m of p.messages) {
-          estTokens += this._estimateMessageTokens(m);
+        // M1 (task book §3.2-B): the trigger measures the whole request, not the
+        // message-text sum. `estTokens` (tiktoken) is kept only as the diagnostic
+        // text figure — it no longer decides anything.
+        const triggerParts = this._runtimeRequestParts(p.runtimeContext);
+        const pressure = this._measureRequest(p.sessionId, p.messages, {
+          availableTools: p.availableTools,
+          systemPrompt: triggerParts.systemPrompt,
+          toolSchemas: triggerParts.toolSchemas,
+          runtimeContext: p.runtimeContext,
+        });
+        const estTokens = pressure.messageTokens;
+        const systemPromptSeen = pressure.overheadParts.systemPrompt > 0;
+        const toolsSeen = pressure.overheadSource !== "none";
+        if (!systemPromptSeen || !toolsSeen) {
+          this.logger.info(
+            `[claw-ctx] afterTurn pressure is a floor: systemPrompt=${systemPromptSeen ? "seen" : "unavailable→0"} toolCatalog=${pressure.overheadSource}`,
+          );
         }
-        const baseThreshold = Math.floor(p.tokenBudget * 0.75);
+        const { targetTokens: budgetThreshold, reserveTokens } = this._resolveTargetBudget(
+          p.tokenBudget,
+          p.runtimeSettings,
+          pressure.overheadTokens,
+        );
+        const baseThreshold =
+          budgetThreshold > 0
+            ? budgetThreshold
+            : Math.floor(p.tokenBudget * (this.config.targetRatio ?? BUDGET_RATIOS.targetRatio));
         // v6.13.0 P1: lower the threshold at a stage boundary (disabled ⇒ base,
         // byte-equal to v6.11.x)
-        const triggerThreshold = this._stageTrigger.adjustThreshold(p.sessionId, baseThreshold, estTokens);
-        if (estTokens > triggerThreshold) {
+        const triggerThreshold = this._stageTrigger.adjustThreshold(p.sessionId, baseThreshold, pressure.estimatedPromptTokens);
+        // R-3: the proactive controller's session bookkeeping (cooldown / cap) is
+        // recorded here, but it must NOT veto a threshold breach: task book §3.2-B
+        // makes "request pressure > triggerThreshold" the whole criterion, and the
+        // controller's own minTokens (50k) / 5-minute cooldown were never part of
+        // that contract. It stays wired for accounting + ranking hint only.
+        // R-3: the controller is the single decision point for the self-trigger.
+        // M1's request-level threshold is injected as the override; the
+        // controller's cooldown / per-session cap still apply.
+        const recommendation = this._proactiveCompaction.shouldCompact(
+          p.sessionId,
+          p.model ?? "",
+          pressure.estimatedPromptTokens,
+          undefined,
+          undefined,
+          { thresholdOverride: triggerThreshold },
+        );
+        if (pressure.estimatedPromptTokens > triggerThreshold && !recommendation.shouldCompact) {
+          this.logger.info(`[claw-ctx] afterTurn: proactive controller veto: ${recommendation.reason}`);
+        }
+        if (pressure.estimatedPromptTokens > triggerThreshold && recommendation.shouldCompact) {
           const boundaryNote = triggerThreshold < baseThreshold ? " stage-boundary" : "";
-          this.logger.info(`[claw-ctx] afterTurn: ${estTokens} tokens > ${triggerThreshold} threshold (budget=${p.tokenBudget}${boundaryNote}), triggering self-compaction`);
+          this.logger.info(`[claw-ctx] afterTurn: request ≈${pressure.estimatedPromptTokens} tokens > ${triggerThreshold} threshold (messages=${estTokens} overhead=${pressure.overheadTokens}/${pressure.overheadSource} reserve=${reserveTokens} budget=${p.tokenBudget}${boundaryNote}), triggering self-compaction`);
           const result = await this.compact({
             sessionId: p.sessionId,
             sessionKey: p.sessionKey,
             sessionFile: p.sessionFile,
             tokenBudget: p.tokenBudget,
-            currentTokenCount: estTokens,
+            currentTokenCount: pressure.estimatedPromptTokens,
+            runtimeContext: p.runtimeContext,
+            runtimeSettings: p.runtimeSettings,
             // v6.9.0 (ADR-4): self-triggered — compaction result events carry "auto"
             triggerReason: "auto",
           });
+          await this._recordProactiveCompaction(p.sessionId, result, triggerThreshold);
           if (result.compacted) {
             this.logger.info(`[claw-ctx] afterTurn self-compaction: ${result.result?.tokensBefore} -> ${result.result?.tokensAfter} tokens`);
           } else if (result.reason) {
@@ -1743,6 +2529,11 @@ export class ClawContextEngine {
     this._memorySearchCache.delete(sessionId);
     this._rlGovernanceCache.delete(sessionId);
     this._crossDomainCache.prune();
+    // M1/M2/M4/R-3 per-session state
+    this._lastRequestPressure.delete(sessionId);
+    this._turnRequestTokens.delete(sessionId);
+    this._proactiveCompaction.resetSession(sessionId);
+    this._calibration.reset(sessionId);
     this.logger.debug?.(`[claw-ctx] session ${sessionId} cache released`);
 
     // v5.11.3: Close checkpoint so this session is not returned by sessionGetUnclosed
