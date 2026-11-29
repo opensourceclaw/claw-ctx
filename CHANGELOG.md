@@ -12,6 +12,26 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.17.0] - 2026-11-29
+
+### Added
+
+- **M1 请求级压力估算**（`src/request-budget.ts`）：宿主对齐的 per-request 预算估算（505 行），为压缩决策提供统一压力信号（`2a62aa3`、`c00b10e`）。
+- **M3.1 单一 keep-set 策略**（`src/compaction-config.ts`）：替换 4 处硬编码「保留最新 N」；configSchema 新增 `targetRatio` / `minKeep`（带默认值，向后兼容）（`c00b10e`）。
+- **M3.2 超限消息折叠**（`src/fold.ts`、`src/fold-store.ts`）：超限折叠 + 折叠目录 GC（`c00b10e`）。
+- **M4 校正环**（`src/calibration.ts`）：估算 vs 提供商真值校正（`c00b10e`）。
+
+### Fixed
+
+- **pre-push 推送守卫（#23, family-hook-phase-a）**：stage-gate pre-push 增加 fast-forward / force / 删分支三检（all refs）；既有双文件 stage-gate、tag gate、bypass 行为不变；新增 `scripts/family-hooks/check.sh`（D2 纪律）（`63ffb3e`）。
+- **plugin 工具结果封包（#25）**：所有 `ctx_*` 结果以 MCP content blocks 返回（`{content:[{type:'text',text:...}]}`）——OpenClaw 2026.11.5 要求 `result.content` 为数组，裸 `execute()` 返回值因 `content: undefined` 被静默丢弃；新增 plugin-envelope 回归测试钉死形状（`ae92270`）。
+- **digest-capped 例外收敛**：双向钉死（`5ec1987`、`20f0252`）；UT-15c 对 fold-file 突变敏感化（`bce8d0a`）。
+
+### Tests
+
+- 新增 `tests/unit/request-budget.test.ts`、`tests/unit/tools/plugin-envelope.test.ts`、`tests/unit/proactive-controller-r3.test.ts` 等（PR #24 / #25）。
+- 全量与 `tsc --noEmit` 结果见本版本发布回执（release commit 上实测）。
+
 ## [6.16.1] - 2026-11-23
 
 ### Fixed
