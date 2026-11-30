@@ -149,3 +149,70 @@ describe("CX-20 per-repo gates slots", () => {
     expect(r2.out).not.toContain("legacy shared"); // no fallback when explicit
   });
 });
+
+// 2026-11-30 gate diagnostics: ENOENT / EACCES / invalid JSON must name the
+// absolute path and classify the failure, while staying fail-closed.
+describe("stage-gate gates diagnostics", () => {
+  let base: string;
+  let gatesDir: string;
+  let repo: string;
+
+  beforeEach(() => {
+    base = fs.mkdtempSync(path.join(os.tmpdir(), "gate-diag-"));
+    gatesDir = path.join(base, "gates");
+    fs.mkdirSync(gatesDir, { recursive: true });
+    repo = makeRepo(path.join(base, "claw-ctx"));
+  });
+
+  afterEach(() => {
+    try {
+      for (const f of fs.readdirSync(gatesDir)) fs.chmodSync(path.join(gatesDir, f), 0o600);
+    } catch {
+      /* dir may not exist */
+    }
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it("ENOENT: missing gates directory names the absolute path and the migration/regeneration action", () => {
+    const missing = path.join(base, "no-gates");
+    const r = runTagPush(repo, "v6.12.0", { OPENCLAW_GATES_DIR: missing });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("ENOENT");
+    expect(r.out).toContain(path.join(missing, "claw-ctx.json"));
+    expect(r.out).toContain("migrate-gates.sh");
+    expect(r.out).toContain("do not bypass");
+  });
+
+  it("EACCES: unreadable gate file names mode/owner and the fix action", () => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) {
+      return; // root can read 000 files; not a meaningful case
+    }
+    const gate = path.join(gatesDir, "claw-ctx.json");
+    fs.writeFileSync(gate, slot("6.12.0"));
+    fs.chmodSync(gate, 0o000);
+    const r = runTagPush(repo, "v6.12.0", { OPENCLAW_GATES_DIR: gatesDir });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("EACCES");
+    expect(r.out).toContain(gate);
+    expect(r.out).toMatch(/chmod|permissions/i);
+  });
+
+  it("JSON parse error: corrupt gate file is classified, not just 'unreadable'", () => {
+    const gate = path.join(gatesDir, "claw-ctx.json");
+    fs.writeFileSync(gate, '{"gates": {"release-approval-gate": ');
+    const r = runTagPush(repo, "v6.12.0", { OPENCLAW_GATES_DIR: gatesDir });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("not valid JSON");
+    expect(r.out).toContain(gate);
+    expect(r.out).toMatch(/restore|regenerate/i);
+  });
+
+  it("empty gate file is classified separately", () => {
+    const gate = path.join(gatesDir, "claw-ctx.json");
+    fs.writeFileSync(gate, "\n\n");
+    const r = runTagPush(repo, "v6.12.0", { OPENCLAW_GATES_DIR: gatesDir });
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("empty");
+    expect(r.out).toContain(gate);
+  });
+});
