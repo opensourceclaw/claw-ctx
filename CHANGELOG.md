@@ -12,6 +12,12 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.17.1] - 2026-11-30
+
+### Added
+
+- **reload.turnHandover (#28)** — manifest opts into OpenClaw 2026.11.5 reload handover.
+
 ## [6.17.0] - 2026-11-29
 
 ### Added
