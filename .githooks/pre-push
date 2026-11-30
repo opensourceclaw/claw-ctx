@@ -94,8 +94,27 @@ check_main() {
 # --- version tag gate -------------------------------------------------------
 check_tag() {
   tag="$1"
+  # 2026-11-30: diagnostics-first, fail-closed unchanged. The old single
+  # "unreadable" message conflated ENOENT/EACCES/empty/parse errors and gave
+  # no recovery action (family release train lost time on a missing slot).
+  # Always name the absolute path and classify the failure.
+  _gates_abs="$GATES_FILE"
+  case "$_gates_abs" in
+    /*) ;;
+    *) _gates_abs="$(pwd)/$_gates_abs" ;;
+  esac
+  if [ ! -e "$GATES_FILE" ]; then
+    echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates file not found (ENOENT) at $_gates_abs (fail-closed)" >&2
+    echo "  - cause: neither the per-repo slot ${REPO_NAME}.json nor legacy gates.json exists; the release-approval gate was never written for this repo." >&2
+    echo "  - next: run 'sh scripts/migrate-gates.sh ${REPO_NAME}' if a legacy gates.json exists, or re-run the RELEASE stage that writes $_gates_abs, then retry the same tag push." >&2
+    echo "  - do not bypass: --no-verify / OPENCLAW_GATE_BYPASS do not satisfy the release gate." >&2
+    return 1
+  fi
   if [ ! -r "$GATES_FILE" ]; then
-    echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates.json unreadable at $GATES_FILE (fail-closed)" >&2
+    _gates_mode=$(stat -c '%a %U:%G' "$GATES_FILE" 2>/dev/null || stat -f '%Lp %Su:%Sg' "$GATES_FILE" 2>/dev/null || echo "unknown")
+    echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates file not readable (EACCES) at $_gates_abs (mode/owner: $_gates_mode; fail-closed)" >&2
+    echo "  - next: fix permissions/ownership so the current user can read it (e.g. chmod u+r), or regenerate the gate file, then retry." >&2
+    echo "  - do not bypass: --no-verify / OPENCLAW_GATE_BYPASS do not satisfy the release gate." >&2
     return 1
   fi
   # CX-7: production gates.json is pretty-printed multi-line; flatten to a
@@ -105,8 +124,16 @@ check_tag() {
   # the first closing brace covers gateId/status/metadata.version.
   flat=$(tr -d '\n' < "$GATES_FILE" 2>/dev/null)
   if [ -z "$flat" ]; then
-    echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates.json empty/unreadable at $GATES_FILE (fail-closed)" >&2
+    echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates file is empty at $_gates_abs (fail-closed)" >&2
+    echo "  - next: regenerate the release-approval gate (re-run the RELEASE stage or restore from gates.json.bak-*), then retry." >&2
     return 1
+  fi
+  if command -v node >/dev/null 2>&1; then
+    if ! printf '%s' "$flat" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{JSON.parse(s)}catch(e){process.exit(1)}})' 2>/dev/null; then
+      echo "[pre-push] PUSH REJECTED (stage-gate) for $tag: gates file is not valid JSON (parse error) at $_gates_abs (fail-closed)" >&2
+      echo "  - next: inspect/restore from gates.json.bak-* or regenerate the gate file, then retry." >&2
+      return 1
+    fi
   fi
   seg=$(printf '%s' "$flat" | grep -o '"release-approval-gate"[[:space:]]*:[[:space:]]*{[^}]*}' | head -1)
   if [ -z "$seg" ]; then
