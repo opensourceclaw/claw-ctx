@@ -94,7 +94,7 @@ import { ResetHandoff, type ResetHandoffParams, type ResetHandoffResult } from "
 // v5.16.0: Model-aware context optimization
 import { ModelAwareOptimizer, modelAwareOptimizer, type OptimizationHint } from "./model-aware-optimizer.js";
 // v6.10.1: window/reserve startup validation (warn-only)
-import { validateWindowStartup } from "./model-profile.js";
+import { validateWindowStartup, modelProfileRegistry } from "./model-profile.js";
 // v6.11.0 P4: compaction quality metrics (proactive rate / missing %)
 import { optimizerMetricsCollector } from "./metrics/optimizer-metrics.js";
 import { appendCostAnnotation, costLedgerPath } from "./obs/cost-legibility.js";
@@ -547,9 +547,28 @@ export class ClawContextEngine {
     this._stageTrigger = new StageProgressTrigger(config.stageTrigger);
     this._continuationGuard = new ContinuationGuard(config.continuationGuard);
 
-    // v6.10.1: startup window/reserve validation (warn-only, no hard failure)
+    // v6.10.1 / v6.17.1: startup window/reserve validation (warn-only, no hard
+    // failure). This is the ONLY place the configured window is compared with
+    // the model profile: `compactThreshold` is the configured window, so a
+    // mismatch here is a genuine configuration defect. assemble() no longer
+    // validates, because its `tokenBudget` is the host's remaining budget for
+    // the turn, not a window size.
     for (const w of validateWindowStartup({ reserve: config.reserveRatio })) {
       console.warn(`[claw-ctx] ${w}`);
+    }
+    if (config.compactThreshold) {
+      for (const modelId of modelProfileRegistry.getAllIds()) {
+        for (const w of validateWindowStartup({
+          modelId,
+          contextWindow: config.compactThreshold,
+        })) {
+          // Only report window mismatches here; an unknown-model warning is
+          // not meaningful for a configured threshold that applies to all.
+          if (w.includes("differs from model profile")) {
+            console.warn(`[claw-ctx] ${w}`);
+          }
+        }
+      }
     }
 
     // T3 (v6.12.0 checkpoint prerequisite): persist P4 records unless disabled
@@ -722,13 +741,14 @@ export class ClawContextEngine {
       this._lastOptimizationHint = null;
     }
 
-    // v6.10.1: window validation on first sight of a model (warn-only, deduped)
-    if (p.model && p.tokenBudget && !this._windowValidatedModels.has(p.model)) {
-      this._windowValidatedModels.add(p.model);
-      for (const w of validateWindowStartup({ modelId: p.model, contextWindow: p.tokenBudget })) {
-        console.warn(`[claw-ctx] ${w}`);
-      }
-    }
+    // v6.17.1: the window validation that used to live here compared
+    // `p.tokenBudget` against the model profile's maxTokens. `tokenBudget` is
+    // NOT the context window — the host computes it as
+    // `contextTokens - reserveTokens - inputTokens` (the REMAINING budget for
+    // this turn), so the comparison could never hold and emitted a bogus
+    // "configured contextWindow N differs from model profile M" warning after
+    // every restart. Validation now happens once in the constructor, against
+    // the configured window, which is the value it was written for.
 
     // Apply confidence mode if specified
     if (p.confidenceMode && p.confidenceMode !== "disabled") {

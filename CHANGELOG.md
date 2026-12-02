@@ -12,6 +12,24 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.17.1] - 2026-12-02
+
+### Fixed
+
+- **Bogus "configured contextWindow differs from model profile" warning on every restart.** `assemble()` passed the host-supplied `tokenBudget` to `validateWindowStartup({ modelId, contextWindow })`. That value is not a context window: the host computes it as `contextTokens - reserveTokens - inputTokens`, i.e. the *remaining* budget for the current turn. Comparing it against the profile's `maxTokens` could never hold, so each model logged a false mismatch after every restart:
+
+  ```
+  configured contextWindow 473124 differs from model profile "deepseek-v4-flash" maxTokens 1000000
+  ```
+
+  (512000 contextTokens − 38400 reserve − input ≈ 473124.)
+
+  Validation now runs once in the constructor against `config.compactThreshold`, the configured window, which is the value the check was written for. The per-model dedupe set in `assemble()` is gone with it.
+
+### Tests
+
+- `tests/window-validation-placement.test.ts` (6): matching/mismatched configured window, unknown model, zero reserve, and an explicit case showing why a remaining token budget must never be passed as a context window.
+
 ## [6.17.0] - 2026-11-29
 
 ### Added
