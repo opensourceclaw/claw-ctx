@@ -12,6 +12,24 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.17.2] - 2026-12-02
+
+### Fixed
+
+- **False "configured contextWindow differs from model profile" warning on every restart.** `assemble()` passed the host-supplied `tokenBudget` to `validateWindowStartup({ modelId, contextWindow })`. That value is not a context window: the host computes it as `contextTokens - reserveTokens - inputTokens`, the *remaining* budget for the current turn. Comparing it against the profile `maxTokens` could never hold, so each model logged a false mismatch after every restart:
+
+  ```
+  configured contextWindow 473124 differs from model profile "deepseek-v4-flash" maxTokens 1000000
+  ```
+
+  The check is removed from `assemble()` along with its per-model dedupe set.
+
+- **No replacement window check.** claw-ctx holds no window-sized configuration to validate against: the host sends a remaining budget, and the only window-shaped setting here is `compactThreshold`, a compaction trigger (default 100000) rather than a context window. Validating that against profiles produced 37 startup warnings. Startup now validates `reserve` only; window/profile validation is dropped rather than guessed.
+
+### Tests
+
+- `tests/window-validation-placement.test.ts` (7) asserts the **engine's** behaviour, not just the helper: constructing `ClawContextEngine({ compactThreshold: 100000 })` emits no `differs from model profile` line, and no window-profile warning at all, while a zero reserve is still reported.
+
 ## [6.17.1] - 2026-11-30
 
 ### Added
