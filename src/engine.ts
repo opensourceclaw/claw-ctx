@@ -455,9 +455,8 @@ export class ClawContextEngine {
   // v5.16.0: Model-aware context optimizer
   private _modelOptimizer: ModelAwareOptimizer;
   private _lastOptimizationHint: OptimizationHint | null = null;
-  // v6.10.1: pre-trim evaluation invariant + window validation dedup
+  // v6.10.1: pre-trim evaluation invariant
   private _lastEvaluationView: { sessionId: string; preTrimTokens: number } | null = null;
-  private _windowValidatedModels: Set<string> = new Set();
   // v6.13.0 P1/P3: stage-progress trigger + continuation guard (default off)
   private _stageTrigger: StageProgressTrigger;
   private _continuationGuard: ContinuationGuard;
@@ -547,7 +546,17 @@ export class ClawContextEngine {
     this._stageTrigger = new StageProgressTrigger(config.stageTrigger);
     this._continuationGuard = new ContinuationGuard(config.continuationGuard);
 
-    // v6.10.1: startup window/reserve validation (warn-only, no hard failure)
+    // v6.10.1: startup reserve validation (warn-only, no hard failure).
+    //
+    // v6.17.2: this deliberately validates ONLY `reserve`. An earlier attempt
+    // also compared a "configured window" against each model profile's
+    // maxTokens, but no such value exists in this component: the host passes
+    // the turn's REMAINING budget (`contextTokens - reserve - input`), and the
+    // only window-shaped config here is `compactThreshold`, which is a
+    // compaction trigger (default 100000), not a context window. Every
+    // candidate value therefore produced false mismatches — first 473124
+    // (from assemble's budget), then 37 warnings at 100000 (from the trigger
+    // threshold). Window/profile validation is dropped rather than guessed.
     for (const w of validateWindowStartup({ reserve: config.reserveRatio })) {
       console.warn(`[claw-ctx] ${w}`);
     }
@@ -720,14 +729,6 @@ export class ClawContextEngine {
       }
     } else {
       this._lastOptimizationHint = null;
-    }
-
-    // v6.10.1: window validation on first sight of a model (warn-only, deduped)
-    if (p.model && p.tokenBudget && !this._windowValidatedModels.has(p.model)) {
-      this._windowValidatedModels.add(p.model);
-      for (const w of validateWindowStartup({ modelId: p.model, contextWindow: p.tokenBudget })) {
-        console.warn(`[claw-ctx] ${w}`);
-      }
     }
 
     // Apply confidence mode if specified
