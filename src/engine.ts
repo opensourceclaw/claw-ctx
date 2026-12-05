@@ -1015,7 +1015,7 @@ export class ClawContextEngine {
     // below may remove whole old turns and insert one marker, but it must never
     // reorder messages or rewrite their content (position optimization used to
     // reorder here, which would make the budget result non-deterministic).
-    let resultMessages = p.messages;
+    const resultMessages = p.messages;
 
     // v4.19.0: Overflow detection — warn if approaching budget limit
     // v5.1.1: Deduplicate token warning (emit only once until compact)
