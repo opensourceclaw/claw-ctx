@@ -1,0 +1,214 @@
+/**
+ * v6.17.4 — assemble() budget enforcement when no session file exists.
+ *
+ * The gateway stores sessions in sqlite; the engine's compact() path reads and
+ * rewrites jsonl session files, so it cannot persist a compaction. assemble()
+ * returns the messages that become the next request, so it must enforce the
+ * target budget in memory: oldest blocks first, whole-block removal, system
+ * messages and the last two user turns preserved, one marker inserted.
+ *
+ * Copyright 2026 Peter Cheng — Licensed under Apache-2.0
+ */
+import { describe, expect, it, vi } from "vitest";
+
+import { createClawContextEngine } from "../src/engine.js";
+import { computeTargetTokens, resolveReserveTokens } from "../src/request-budget.js";
+
+const WINDOW = 200_000;
+const FILLER = "lorem ipsum dolor sit amet ".repeat(30); // ~810 chars ≈ 200 tokens
+
+function loggerSpy() {
+  return {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  };
+}
+
+/** A long transcript with tool pairs every 10 rounds and two system messages. */
+function longTranscript(rounds: number): any[] {
+  const messages: any[] = [
+    { role: "system", content: "system one" },
+    { role: "system", content: "system two" },
+  ];
+  for (let i = 0; i < rounds; i++) {
+    messages.push({ role: "user", content: `Turn ${i}: ${FILLER}` });
+    if (i % 10 === 0) {
+      messages.push({
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: `call-${i}`, type: "function", function: { name: "lookup", arguments: "{}" } }],
+      });
+      messages.push({ role: "tool", tool_call_id: `call-${i}`, name: "lookup", content: `result ${i}: ${FILLER}` });
+    }
+    messages.push({ role: "assistant", content: `Reply ${i}: ${FILLER}` });
+  }
+  return messages;
+}
+
+function targetFor(overheadTokens: number): number {
+  const reserveTokens = resolveReserveTokens(WINDOW, undefined, {
+    reserveRatio: 0.7,
+    overheadTokens,
+  });
+  return computeTargetTokens({
+    contextWindow: WINDOW,
+    reserveTokens,
+    overheadTokens,
+    targetRatio: 0.7,
+  });
+}
+
+describe("assemble() budget enforcement (v6.17.4)", () => {
+  it("trims an over-budget transcript to the target and preserves protected structure", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const messages = longTranscript(650); // 1300+ messages, ≈ 260k tokens
+
+    const result = await engine.assemble({
+      sessionId: "budget-trim",
+      messages,
+      modelContextWindow: WINDOW,
+    });
+
+    expect(result.messages.length).toBeLessThan(messages.length);
+    const target = targetFor(result.requestOverheadTokens ?? 0);
+    expect(result.estimatedTokens).toBeLessThanOrEqual(target);
+
+    // Marker is present exactly once and carries the trimmed count.
+    const markers = result.messages.filter(
+      (message: any) =>
+        typeof message.content === "string" && message.content.includes("[context compacted:"),
+    );
+    expect(markers).toHaveLength(1);
+
+    // System messages survive untouched.
+    expect(result.messages.filter((message: any) => message.role === "system").length).toBeGreaterThanOrEqual(2);
+
+    // The current prompt (the last user message) survives byte-identically.
+    const lastUserBefore = [...messages].reverse().find((message: any) => message.role === "user");
+    const lastUserAfter = [...result.messages].reverse().find((message: any) => message.role === "user");
+    expect(lastUserAfter).toEqual(lastUserBefore);
+
+    // No tool result is left without its assistant tool_call (pairs move together).
+    const seenToolCalls = new Set<string>();
+    for (const message of result.messages as any[]) {
+      if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
+        for (const call of message.tool_calls) seenToolCalls.add(String(call.id));
+      }
+      if (message.role === "tool") {
+        expect(seenToolCalls.has(String(message.tool_call_id))).toBe(true);
+      }
+    }
+
+    // Structured observability.
+    expect(
+      logger.info.mock.calls.some((call) => String(call[0]).includes("assemble budget trim:")),
+    ).toBe(true);
+  });
+
+  it("returns messages byte-identically when the request is within budget", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const messages = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "hi" },
+      { role: "user", content: "next" },
+    ];
+
+    const result = await engine.assemble({
+      sessionId: "within-budget",
+      messages,
+      modelContextWindow: WINDOW,
+    });
+
+    expect(JSON.stringify(result.messages)).toBe(JSON.stringify(messages));
+    expect(result.estimatedTokens).toBeGreaterThan(0);
+    expect(logger.info.mock.calls.some((call) => String(call[0]).includes("assemble budget trim:"))).toBe(false);
+  });
+
+  it("falls back to tokenBudget when no window is known and logs the fallback", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const messages = longTranscript(40);
+
+    const result = await engine.assemble({
+      sessionId: "fallback-window",
+      messages,
+      tokenBudget: 60_000,
+    });
+
+    expect(logger.info.mock.calls.some((call) => String(call[0]).includes("assemble budget window fallback"))).toBe(true);
+    expect(result.messages.length).toBeLessThanOrEqual(messages.length);
+  });
+});
+
+describe("compact() without a session file (v6.17.4)", () => {
+  const missingFile = "/nonexistent/claw-ctx/no-session.jsonl";
+
+  it("auto compaction declines gracefully instead of failing", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact({
+      sessionId: "auto-no-file",
+      sessionFile: missingFile,
+      currentTokenCount: 600_000,
+      triggerReason: "auto",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toContain("session file absent");
+    expect(result.reason).toContain("assemble()");
+  });
+
+  it("forced compaction reports the actionable in-memory reason", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact({
+      sessionId: "force-no-file",
+      sessionFile: missingFile,
+      currentTokenCount: 600_000,
+      force: true,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toContain("cannot persist compaction without session file");
+    expect(result.reason).toContain("assemble() enforces budget in-memory");
+  });
+
+  it("keeps the below-threshold path unchanged", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact({
+      sessionId: "below-threshold",
+      sessionFile: missingFile,
+      currentTokenCount: 10_000,
+      triggerReason: "auto",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toContain("below threshold");
+  });
+
+  it("emits one structured warning on every decline path", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    await engine.compact({
+      sessionId: "observability",
+      sessionFile: missingFile,
+      currentTokenCount: 600_000,
+      triggerReason: "auto",
+    });
+
+    const structured = logger.warn.mock.calls.map((call) => String(call[0]));
+    expect(structured.some((line) => line.includes("compaction skipped:"))).toBe(true);
+    expect(structured.some((line) => line.includes("sessionId"))).toBe(true);
+    expect(structured.some((line) => line.includes("estimated"))).toBe(true);
+    expect(structured.some((line) => line.includes("reason"))).toBe(true);
+  });
+});

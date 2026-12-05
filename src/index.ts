@@ -246,11 +246,12 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     } else {
       api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
     }
-    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown> } = {
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown> } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
       modelContextWindow,
+      hostConfig: (api as { config?: unknown }).config,
       // v6.13.0 P1/P3: opt-in passthrough (absent ⇒ default off = v6.11.x equivalent)
       stageTrigger: pluginConfig.stageTrigger && typeof pluginConfig.stageTrigger === "object"
         ? pluginConfig.stageTrigger as Record<string, unknown> : undefined,
