@@ -14,6 +14,11 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
 
 ## [Unreleased]
 
+### Added
+
+- **Host context-window resolution (#33)** — `resolveHostContextWindow()` reads the model window from `agents.defaults.models` or the provider catalog (`contextWindow`, falling back to `contextTokens`); the plugin passes it into the engine and logs the resolved value and source. `assemble()` also accepts a per-turn `modelContextWindow`, and `ctx_build` reports the resolved `contextWindow` when known. Unknown stays unknown — `tokenBudget` and `compactThreshold` are never used as substitutes.
+- Host-side proposal: forward `ContextEngineTurnRuntimeContext.modelContextWindow` into `assemble()` params. claw-ctx already accepts it, so no further plugin change is needed once the host passes it.
+
 ### Changed
 
 - **Session recap now defaults to a single-line compact style.** `injectMode="recap"` reaches the engine's stable prefix as exactly one line — `[Session Recap] Last: <whatWereWeDoing, truncated to 200 chars> | Next: <whatIsNext>` — with no extra `[Session Recap — hash:...]` header, no newlines, and no Markdown bold headings, matching the low-noise recap style of Claude Code / Codex. The `RecapLoader` fallback chain (`session_summary` → session-related memories) and the claw-mem bridge signature `(query, memoryType?, limit?)` are unchanged. Owner-driven UX tuning.

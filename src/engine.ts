@@ -163,7 +163,8 @@ import { resolveKeepConfig, selectNewestWithinBudget } from "./compaction-config
 // v4.3.0: Global token counter instance for precise counting
 const globalTokenCounter = createTokenCounter("cl100k_base");
 
-interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean; compactThreshold?: number; reserveRatio?: number; compressionStrategy?: "semantic" | "legacy"; /** v6.11.0 P2: default "legacy" = v6.10.4 byte-equal */ summarySchema?: "legacy" | "three-section";
+interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean; compactThreshold?: number; reserveRatio?: number;
+  /** #33: host-configured model window (see src/host-window.ts); never inferred from tokenBudget/compactThreshold. */ modelContextWindow?: number; compressionStrategy?: "semantic" | "legacy"; /** v6.11.0 P2: default "legacy" = v6.10.4 byte-equal */ summarySchema?: "legacy" | "three-section";
   /** T3: persist P4 compaction quality to <workspace>/.claw-ctx/*.jsonl (default true) */ persistCompactionQuality?: boolean; sessionResume?: Partial<SessionResumeConfig> | false; roleAwareInjection?: boolean; roleOverrides?: import("./context-role.js").RoleOverrides;
   /** v6.13.0 P1: stage-progress trigger (default off = v6.11.x equivalent) */ stageTrigger?: Partial<StageTriggerConfig>;
   /** v6.13.0 P3: continuation guard (default off = v6.11.x equivalent) */ continuationGuard?: Partial<ContinuationGuardConfig>;
@@ -449,6 +450,8 @@ export class ClawContextEngine {
   private _contextAssembler: ContextAssembler | null = null;
   private _taskTypeDetector: TaskTypeDetector | null = null;
   private _lastAssemblyResult: AssemblyResult | null = null;
+  /** #33: window injected through assemble() or the plugin config, when known. */
+  private _hostContextWindow?: number;
   // Exo C1: append-only cost/cache annotation ledger (separate from session files)
   private _costLedgerPath: string = "";
   private _turnCommits: TurnCommitLedger;
@@ -579,6 +582,15 @@ export class ClawContextEngine {
     return this._lastEvaluationView;
   }
 
+  /**
+   * #33: the model context window the host actually reported (assemble-turn
+   * injection first, then plugin config). `undefined` means "unknown" — never
+   * substitute tokenBudget or compactThreshold for it.
+   */
+  getModelContextWindow(): number | undefined {
+    return this._hostContextWindow ?? this.config.modelContextWindow;
+  }
+
   private _session(id: string): void { if (this.sid !== id) { this.sid = id; this.manager.sessionId = id; } }
 
   /** v6.14.0: no assistant turn yet in the live window ⇒ likely a reset/restart. */
@@ -697,8 +709,13 @@ export class ClawContextEngine {
     return { ingestedCount: n };
   }
 
-  async assemble(p: { sessionId: string; sessionKey?: string; messages: any[]; tokenBudget?: number; availableTools?: Set<string>; citationsMode?: string; model?: string; prompt?: string; confidenceThreshold?: number; confidenceMode?: ConfidenceMode; statusSignal?: TaskStatusSignal; crossDomain?: { enabled: boolean; currentPillar?: string; currentIntent?: string; timeRange?: string; maxSignals?: number }; ci?: { enabled: boolean; project?: string; includeBuildStatus?: boolean; includeTestResults?: boolean; includeDeployStatus?: boolean; maxSignals?: number } }): Promise<{ messages: any[]; estimatedTokens: number; /** M1: memory-selection figure (legacy meaning of estimatedTokens before M1). */ memorySelectionTokens?: number; /** M1: fixed request overhead included in estimatedTokens. */ requestOverheadTokens?: number; /** M1: "schemas" | "names-only" | "none". */ overheadSource?: string; systemPromptAddition?: string; promptAuthority?: string; confidenceReport?: ConfidenceReport; crossDomainReport?: { signalsInjected: number; totalTokens: number; correlations: InjectedSignal[] }; ciReport?: { signalsInjected: number; totalTokens: number; signals: CISignal[] }; driftScore?: number; autoCompact?: boolean; newSessionSuggestion?: string; roleConflicts?: RoleConflictRecord[]; roleBreakdown?: RoleBreakdown }> {
+  async assemble(p: { sessionId: string; sessionKey?: string; messages: any[]; tokenBudget?: number; availableTools?: Set<string>; citationsMode?: string; model?: string; modelContextWindow?: number; prompt?: string; confidenceThreshold?: number; confidenceMode?: ConfidenceMode; statusSignal?: TaskStatusSignal; crossDomain?: { enabled: boolean; currentPillar?: string; currentIntent?: string; timeRange?: string; maxSignals?: number }; ci?: { enabled: boolean; project?: string; includeBuildStatus?: boolean; includeTestResults?: boolean; includeDeployStatus?: boolean; maxSignals?: number } }): Promise<{ messages: any[]; estimatedTokens: number; /** M1: memory-selection figure (legacy meaning of estimatedTokens before M1). */ memorySelectionTokens?: number; /** M1: fixed request overhead included in estimatedTokens. */ requestOverheadTokens?: number; /** M1: "schemas" | "names-only" | "none". */ overheadSource?: string; systemPromptAddition?: string; promptAuthority?: string; confidenceReport?: ConfidenceReport; crossDomainReport?: { signalsInjected: number; totalTokens: number; correlations: InjectedSignal[] }; ciReport?: { signalsInjected: number; totalTokens: number; signals: CISignal[] }; driftScore?: number; autoCompact?: boolean; newSessionSuggestion?: string; roleConflicts?: RoleConflictRecord[]; roleBreakdown?: RoleBreakdown }> {
     if (this.config.debug) this.logger.info(`[claw-ctx] assemble() called, sessionId=${p.sessionId}, messages=${p.messages?.length ?? 0}, tokenBudget=${p.tokenBudget ?? 0}`);
+    // #33: the host may inject the model's true window per turn; prefer it over
+    // the startup config value. Never derive it from tokenBudget.
+    if (typeof p.modelContextWindow === "number" && Number.isFinite(p.modelContextWindow) && p.modelContextWindow > 0) {
+      this._hostContextWindow = p.modelContextWindow;
+    }
     this._session(p.sessionId);
     // v6.13.0 P1: record host-supplied stage (no-op when the trigger is disabled)
     this._stageTrigger.noteStage(p.sessionId, p.statusSignal?.stage);

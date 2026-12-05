@@ -85,3 +85,27 @@ describe("engine startup does not emit window-profile mismatches", () => {
     expect(emitted().some((line) => line.includes("reserve is 0"))).toBe(true);
   });
 });
+
+describe("host model window injection (issue #33)", () => {
+  it("exposes a configured modelContextWindow without inferring one", () => {
+    const engine = new ClawContextEngine({ modelContextWindow: 200_000 }, noopLogger);
+    expect(engine.getModelContextWindow()).toBe(200_000);
+  });
+
+  it("stays undefined when neither config nor host injected a window", () => {
+    const engine = new ClawContextEngine({ compactThreshold: 100_000 }, noopLogger);
+    expect(engine.getModelContextWindow()).toBeUndefined();
+  });
+
+  it("prefers the per-turn host injection over the startup config", async () => {
+    const engine = new ClawContextEngine({ modelContextWindow: 200_000 }, noopLogger);
+    await engine.assemble({ sessionId: "issue-33", messages: [], modelContextWindow: 500_000 });
+    expect(engine.getModelContextWindow()).toBe(500_000);
+  });
+
+  it("ignores invalid per-turn values", async () => {
+    const engine = new ClawContextEngine({ modelContextWindow: 200_000 }, noopLogger);
+    await engine.assemble({ sessionId: "issue-33", messages: [], modelContextWindow: 0 });
+    expect(engine.getModelContextWindow()).toBe(200_000);
+  });
+});
