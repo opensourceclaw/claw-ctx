@@ -95,6 +95,7 @@ import { ResetHandoff, type ResetHandoffParams, type ResetHandoffResult } from "
 import { ModelAwareOptimizer, modelAwareOptimizer, type OptimizationHint } from "./model-aware-optimizer.js";
 // v6.10.1: window/reserve startup validation (warn-only)
 import { validateWindowStartup } from "./model-profile.js";
+import { resolveHostContextWindow } from "./host-window.js";
 // v6.11.0 P4: compaction quality metrics (proactive rate / missing %)
 import { optimizerMetricsCollector } from "./metrics/optimizer-metrics.js";
 import { appendCostAnnotation, costLedgerPath } from "./obs/cost-legibility.js";
@@ -149,6 +150,7 @@ import {
   estimateMessagePressure,
   estimateRequestPressure,
   resolveReserveTokens,
+  SAFETY_MARGIN,
   type RequestPressure,
 } from "./request-budget.js";
 import { ProactiveCompactionController } from "./proactive-compaction-controller.js";
@@ -165,6 +167,7 @@ const globalTokenCounter = createTokenCounter("cl100k_base");
 
 interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean; compactThreshold?: number; reserveRatio?: number;
   /** #33: host-configured model window (see src/host-window.ts); never inferred from tokenBudget/compactThreshold. */ modelContextWindow?: number; compressionStrategy?: "semantic" | "legacy"; /** v6.11.0 P2: default "legacy" = v6.10.4 byte-equal */ summarySchema?: "legacy" | "three-section";
+  /** #33: full host config, used by assemble() only when no per-turn window was injected. */ hostConfig?: unknown;
   /** T3: persist P4 compaction quality to <workspace>/.claw-ctx/*.jsonl (default true) */ persistCompactionQuality?: boolean; sessionResume?: Partial<SessionResumeConfig> | false; roleAwareInjection?: boolean; roleOverrides?: import("./context-role.js").RoleOverrides;
   /** v6.13.0 P1: stage-progress trigger (default off = v6.11.x equivalent) */ stageTrigger?: Partial<StageTriggerConfig>;
   /** v6.13.0 P3: continuation guard (default off = v6.11.x equivalent) */ continuationGuard?: Partial<ContinuationGuardConfig>;
@@ -803,10 +806,26 @@ export class ClawContextEngine {
       const assembled = this._assembleRoleAware(additions);
       let sys = assembled.text;
       sys = this._injectSessionResume(sys);
-      return {
+      const earlyParts = this._runtimeRequestParts((p as any).runtimeContext);
+      const budgeted = this._enforceAssembleBudget({
+        sessionId: p.sessionId,
         messages: p.messages,
-        estimatedTokens: 0,
+        systemPrompt: sys || earlyParts.systemPrompt,
+        toolSchemas: earlyParts.toolSchemas,
+        availableTools: p.availableTools,
+        prompt: p.prompt === undefined ? extractText(p.messages[p.messages.length - 1]) : p.prompt,
+        runtimeContext: (p as any).runtimeContext,
+        runtimeSettings: (p as any).runtimeSettings,
+        model: p.model,
+        tokenBudget: p.tokenBudget,
+        modelContextWindow: p.modelContextWindow,
+      });
+      return {
+        messages: budgeted.messages,
+        estimatedTokens: budgeted.estimatedTokens,
         systemPromptAddition: sys,
+        requestOverheadTokens: budgeted.pressure.overheadTokens,
+        overheadSource: budgeted.pressure.overheadSource,
         confidenceReport: this.confidenceGate
           ? { totalItems: 0, passedItems: 0, avgConfidence: 0, threshold: this.confidenceGate.getConfig().threshold, mode: this.confidenceGate.getConfig().mode }
           : undefined,
@@ -992,15 +1011,11 @@ export class ClawContextEngine {
       roleBreakdown = assembled.roleBreakdown;
     }
 
-    // v4.17.0: Position optimization for long sequences
-    let resultMessages = p.messages;
-    try {
-      if (resultMessages.length > 10) {
-        resultMessages = this._positionOptimizer.optimize(resultMessages);
-      }
-    } catch {
-      // position optimization failure is non-blocking
-    }
+    // v6.17.4: assemble returns the exact request context. Budget enforcement
+    // below may remove whole old turns and insert one marker, but it must never
+    // reorder messages or rewrite their content (position optimization used to
+    // reorder here, which would make the budget result non-deterministic).
+    const resultMessages = p.messages;
 
     // v4.19.0: Overflow detection — warn if approaching budget limit
     // v5.1.1: Deduplicate token warning (emit only once until compact)
@@ -1053,16 +1068,23 @@ export class ClawContextEngine {
     // host that reads `estimatedTokens` sees the same caliber claw-ctx budgets on.
     // The memory-selection figure stays available as `memorySelectionTokens`.
     const finalSysPrompt = finalSys ?? undefined;
-    const finalPressure = this._measureRequest(p.sessionId, resultMessages, {
-      availableTools: p.availableTools,
+    const budgeted = this._enforceAssembleBudget({
+      sessionId: p.sessionId,
+      messages: resultMessages,
       systemPrompt: finalSysPrompt ?? requestParts.systemPrompt,
       toolSchemas: requestParts.toolSchemas,
+      availableTools: p.availableTools,
       prompt: p.prompt === undefined ? extractText(p.messages[p.messages.length - 1]) : p.prompt,
       runtimeContext: (p as any).runtimeContext,
+      runtimeSettings: (p as any).runtimeSettings,
+      model: p.model,
+      tokenBudget: p.tokenBudget,
+      modelContextWindow: p.modelContextWindow,
     });
+    const finalPressure = budgeted.pressure;
 
     return {
-      messages: resultMessages,
+      messages: budgeted.messages,
       // Task book §3.2-A says "estimatedTokens = estimatedPromptTokens", but the
       // estimate is not yet calibrated (only afterTurn sees the provider truth),
       // and score-contract tests pin the uncalibrated request figure instead.
@@ -1082,6 +1104,31 @@ export class ClawContextEngine {
     };
   }
 
+  /** v6.17.4: every compaction decline emits both the observer event and one structured warning. */
+  private _recordCompactionSkipped(p: {
+    sessionId: string;
+    triggerReason: "explicit" | "auto" | "force";
+    reason: string;
+    estimatedTokens: number;
+    targetTokens?: number;
+  }): void {
+    optimizerObserver.emitCompactionSkipped({
+      sessionId: p.sessionId,
+      triggerReason: p.triggerReason,
+      reason: p.reason,
+      tokensBefore: p.estimatedTokens,
+    });
+    this.logger.warn(
+      `[claw-ctx] compaction skipped: ${JSON.stringify({
+        sessionId: p.sessionId,
+        triggerReason: p.triggerReason,
+        target: p.targetTokens ?? null,
+        estimated: p.estimatedTokens,
+        reason: p.reason,
+      })}`,
+    );
+  }
+
   async compact(p: { sessionId: string; sessionKey?: string; sessionFile: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force" }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
     if (p.abortSignal?.aborted) return { ok: false, compacted: false, reason: "aborted" };
     this._session(p.sessionId);
@@ -1098,15 +1145,36 @@ export class ClawContextEngine {
       const ciReserve = p.reserveForCI ?? 0;
       const effectiveThreshold = baseThreshold - crossDomainReserve - ciReserve;
       if (!p.force && cur < effectiveThreshold) {
-        optimizerObserver.emitCompactionSkipped({
+        const reason = `below threshold (${cur} < ${effectiveThreshold})`;
+        this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
-          reason: `below threshold (${cur} < ${effectiveThreshold})`,
-          tokensBefore: cur,
+          reason,
+          estimatedTokens: cur,
+          targetTokens: effectiveThreshold,
         });
-        return { ok: true, compacted: false, reason: `below threshold (${cur} < ${effectiveThreshold})`, result: { tokensBefore: cur, tokensAfter: cur } };
+        return { ok: true, compacted: false, reason, result: { tokensBefore: cur, tokensAfter: cur } };
       }
-      return { ok: false, compacted: false, reason: "session file not found" };
+      if (triggerReason === "auto") {
+        const reason = "session file absent — budget enforced at assemble()";
+        this._recordCompactionSkipped({
+          sessionId: p.sessionId,
+          triggerReason,
+          reason,
+          estimatedTokens: cur,
+          targetTokens: effectiveThreshold,
+        });
+        return { ok: true, compacted: false, reason, result: { tokensBefore: cur, tokensAfter: cur } };
+      }
+      const reason = "cannot persist compaction without session file; assemble() enforces budget in-memory";
+      this._recordCompactionSkipped({
+        sessionId: p.sessionId,
+        triggerReason,
+        reason,
+        estimatedTokens: cur,
+        targetTokens: effectiveThreshold,
+      });
+      return { ok: false, compacted: false, reason, result: { tokensBefore: cur, tokensAfter: cur } };
     }
 
     // tokenBudget from gateway = context window size (e.g. 204800)
@@ -1131,7 +1199,13 @@ export class ClawContextEngine {
     );
     if (targetTokens <= 0) {
       const reason = `negative target budget: window=${contextWindow} reserve=${reserveTokens} overhead=${compactionOverhead + reserveForTarget}`;
-      this.logger.warn(`[claw-ctx] compact skipped — ${reason}`);
+      this._recordCompactionSkipped({
+        sessionId: p.sessionId,
+        triggerReason,
+        reason,
+        estimatedTokens: p.currentTokenCount ?? 0,
+        targetTokens,
+      });
       return { ok: false, compacted: false, reason, result: { tokensBefore: p.currentTokenCount ?? 0, tokensAfter: p.currentTokenCount ?? 0 } };
     }
     this.logger.info(
@@ -1165,11 +1239,12 @@ export class ClawContextEngine {
             `[claw-ctx] compact NOT converged: tokensAfter=${afterReq} > targetTokens=${targetTokens} (window=${contextWindow} reserve=${reserveTokens} overhead=${compactionOverhead + reserveForTarget}); returning compacted=false`,
           );
         }
-        optimizerObserver.emitCompactionSkipped({
+        this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
           reason: result.reason ?? "unknown",
-          tokensBefore: result.tokensBefore ?? 0,
+          estimatedTokens: result.tokensBefore ?? 0,
+          targetTokens,
         });
         return {
           ok: true,
@@ -1842,6 +1917,233 @@ export class ClawContextEngine {
   private _hostReportedTokens(runtimeContext: any): number {
     const raw = runtimeContext?.currentTokenCount;
     return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+
+  /**
+   * #33: the host's real model window, never the turn's remaining budget, when
+   * the host exposes one. Fallbacks are explicit so callers can log them.
+   */
+  private _resolveAssembleContextWindow(p: {
+    model?: string;
+    tokenBudget?: number;
+    modelContextWindow?: number;
+    runtimeContext?: any;
+  }): { contextWindow: number; source: string; usedFallback: boolean } {
+    const positive = (value: unknown): value is number =>
+      typeof value === "number" && Number.isFinite(value) && value > 0;
+
+    if (positive(p.modelContextWindow)) {
+      return { contextWindow: p.modelContextWindow, source: "assemble.modelContextWindow", usedFallback: false };
+    }
+    const runtimeWindow = p.runtimeContext?.modelContextWindow;
+    if (positive(runtimeWindow)) {
+      return { contextWindow: runtimeWindow, source: "runtimeContext.modelContextWindow", usedFallback: false };
+    }
+
+    const hostConfig = p.runtimeContext?.config ?? this.config.hostConfig;
+    if (hostConfig !== undefined) {
+      try {
+        const modelRef = typeof p.model === "string" && p.model.includes("/") ? p.model : undefined;
+        const resolved = resolveHostContextWindow(hostConfig, modelRef);
+        if (positive(resolved.contextWindow)) {
+          return {
+            contextWindow: resolved.contextWindow,
+            source: `resolveHostContextWindow:${resolved.source ?? "unknown"}`,
+            usedFallback: false,
+          };
+        }
+      } catch {
+        // Unknown host config shape: continue to the explicit fallbacks below.
+      }
+    }
+    if (positive(this.config.modelContextWindow)) {
+      return { contextWindow: this.config.modelContextWindow, source: "config.modelContextWindow", usedFallback: false };
+    }
+
+    // #33 warns that tokenBudget is normally the turn's remaining budget, not a
+    // window. It is used here only as the dispatch-required last host-provided
+    // fallback, and the fallback is logged so operators can see the difference.
+    if (positive(p.tokenBudget)) {
+      return { contextWindow: p.tokenBudget, source: "tokenBudget", usedFallback: true };
+    }
+    return {
+      contextWindow: positive(this.config.compactThreshold) ? this.config.compactThreshold : 100000,
+      source: "compactThreshold",
+      usedFallback: true,
+    };
+  }
+
+  /** Conversation blocks for budget trimming: one user turn plus its assistant/tool tail. */
+  private _buildAssembleTrimBlocks(messages: any[]): Array<{ indices: number[] }> {
+    const blocks: Array<{ indices: number[] }> = [];
+    let current: { indices: number[] } | undefined;
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i]?.role === "system") continue;
+      if (messages[i]?.role === "user" || !current) {
+        current = { indices: [i] };
+        blocks.push(current);
+      } else {
+        current.indices.push(i);
+      }
+    }
+    return blocks;
+  }
+
+  /**
+   * v6.17.4: assemble() is the request the host will send, so it must enforce
+   * the same target budget as compact() even when no session file exists.
+   * Trimming is oldest-block-first and order-stable: system messages, the final
+   * user prompt, and the last two user/assistant rounds are never removed.
+   */
+  private _enforceAssembleBudget(p: {
+    sessionId: string;
+    messages: any[];
+    systemPrompt?: string;
+    toolSchemas?: Array<{ name: string; description?: string; parameters?: unknown }>;
+    availableTools?: Set<string>;
+    prompt?: string;
+    runtimeContext?: any;
+    runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null;
+    model?: string;
+    tokenBudget?: number;
+    modelContextWindow?: number;
+  }): {
+    messages: any[];
+    estimatedTokens: number;
+    pressure: RequestPressure;
+    targetTokens: number;
+    contextWindow: number;
+    windowSource: string;
+    trimmed: boolean;
+    trimmedMessages: number;
+    tokensBefore: number;
+  } {
+    const window = this._resolveAssembleContextWindow(p);
+    if (window.usedFallback) {
+      this.logger.info(
+        `[claw-ctx] assemble budget window fallback: ${JSON.stringify({
+          sessionId: p.sessionId,
+          source: window.source,
+          contextWindow: window.contextWindow,
+        })}`,
+      );
+    }
+
+    const pressureOf = (messages: any[]): RequestPressure =>
+      this._measureRequest(p.sessionId, messages, {
+        availableTools: p.availableTools,
+        systemPrompt: p.systemPrompt,
+        toolSchemas: p.toolSchemas,
+        prompt: p.prompt,
+        runtimeContext: p.runtimeContext,
+      });
+    const initial = pressureOf(p.messages);
+    const { targetTokens } = this._resolveTargetBudget(
+      window.contextWindow,
+      p.runtimeSettings,
+      initial.overheadTokens,
+    );
+    const unchanged = {
+      messages: p.messages,
+      estimatedTokens: initial.estimatedPromptTokens,
+      pressure: initial,
+      targetTokens,
+      contextWindow: window.contextWindow,
+      windowSource: window.source,
+      trimmed: false,
+      trimmedMessages: 0,
+      tokensBefore: initial.estimatedPromptTokens,
+    };
+    if (targetTokens <= 0 || initial.estimatedPromptTokens <= targetTokens) return unchanged;
+
+    const blocks = this._buildAssembleTrimBlocks(p.messages);
+    if (blocks.length === 0) return unchanged;
+    const userBlocks = blocks
+      .map((block, blockIndex) => ({ block, blockIndex }))
+      .filter(({ block }) => block.indices.some((i) => p.messages[i]?.role === "user"))
+      .map(({ blockIndex }) => blockIndex);
+    const protectedBlocks = new Set<number>(userBlocks.slice(-2));
+    if (userBlocks.length === 0) protectedBlocks.add(blocks.length - 1);
+
+    const markerText = (count: number) =>
+      `[context compacted: ${count} earlier messages elided — budget enforcement]`;
+    const markerTokens = estimateMessagePressure({ role: "system", content: markerText(0) });
+    const messageTokens = p.messages.map((message) => estimateMessagePressure(message));
+    let remainingMessageTokens = messageTokens.reduce((sum, tokens) => sum + tokens, 0);
+    const factor = initial.calibration > 0 ? initial.calibration : 1;
+    const messageAllowance = Math.floor(targetTokens / (SAFETY_MARGIN * factor)) - initial.overheadTokens;
+    const removedIndices = new Set<number>();
+    const removableBlocks = blocks
+      .map((block, blockIndex) => ({ block, blockIndex }))
+      .filter(({ blockIndex }) => !protectedBlocks.has(blockIndex));
+
+    for (const { block } of removableBlocks) {
+      if (remainingMessageTokens + markerTokens <= messageAllowance) break;
+      for (const index of block.indices) {
+        if (removedIndices.has(index)) continue;
+        removedIndices.add(index);
+        remainingMessageTokens -= messageTokens[index] ?? 0;
+      }
+    }
+
+    const buildTrimmed = (): any[] => {
+      const markerIndex = removedIndices.size > 0 ? Math.min(...removedIndices) : -1;
+      const out: any[] = [];
+      for (let i = 0; i < p.messages.length; i++) {
+        if (i === markerIndex) out.push({ role: "system", content: markerText(removedIndices.size) });
+        if (!removedIndices.has(i)) out.push(p.messages[i]);
+      }
+      return out;
+    };
+
+    let trimmedMessages = buildTrimmed();
+    let final = pressureOf(trimmedMessages);
+    // Correct any rounding/calibration drift without touching protected blocks.
+    for (const { block } of removableBlocks) {
+      if (final.estimatedPromptTokens <= targetTokens) break;
+      let changed = false;
+      for (const index of block.indices) {
+        if (removedIndices.has(index)) continue;
+        removedIndices.add(index);
+        changed = true;
+      }
+      if (!changed) continue;
+      trimmedMessages = buildTrimmed();
+      final = pressureOf(trimmedMessages);
+    }
+
+    if (removedIndices.size === 0) return unchanged;
+    this.logger.info(
+      `[claw-ctx] assemble budget trim: ${JSON.stringify({
+        sessionId: p.sessionId,
+        trimmedMessages: removedIndices.size,
+        tokensBefore: initial.estimatedPromptTokens,
+        tokensAfterTarget: final.estimatedPromptTokens,
+        target: targetTokens,
+        contextWindow: window.contextWindow,
+        windowSource: window.source,
+      })}`,
+    );
+    if (final.estimatedPromptTokens > targetTokens) {
+      this.logger.warn(
+        `[claw-ctx] assemble budget trim could not reach target while preserving system/last-user/recent turns: ${JSON.stringify({
+          sessionId: p.sessionId,
+          estimated: final.estimatedPromptTokens,
+          target: targetTokens,
+        })}`,
+      );
+    }
+    return {
+      messages: trimmedMessages,
+      estimatedTokens: final.estimatedPromptTokens,
+      pressure: final,
+      targetTokens,
+      contextWindow: window.contextWindow,
+      windowSource: window.source,
+      trimmed: true,
+      trimmedMessages: removedIndices.size,
+      tokensBefore: initial.estimatedPromptTokens,
+    };
   }
 
   /**
