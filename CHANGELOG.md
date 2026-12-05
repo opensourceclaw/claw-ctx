@@ -12,7 +12,13 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
-## [Unreleased]
+## [6.17.4] - 2026-12-05
+
+### Fixed
+
+- **Context budget enforcement when session files are absent.** `assemble()` returns the messages that become the next request, so it now enforces the same target budget as `compact()` in memory. Over-budget transcripts are trimmed oldest-block-first without splitting assistant/tool pairs or tool_call/tool_result pairs; all system messages, the current (last) user prompt, and the last two user/assistant rounds are preserved, and one `[context compacted: N earlier messages elided — budget enforcement]` marker is inserted. Messages are never reordered or rewritten, and `estimatedTokens` stays within the target.
+- **Auto-compaction declines gracefully without a session file.** When the gateway session lives in sqlite and no jsonl session file exists, `triggerReason: "auto"` now returns `ok: true, compacted: false, reason: "session file absent — budget enforced at assemble()"` instead of the previous hard failure (`compaction_failure` → blocked). Explicit/forced compaction still reports `ok: false`, with the actionable reason `cannot persist compaction without session file; assemble() enforces budget in-memory`. The below-threshold path is unchanged.
+- **Structured observability for compaction and trimming.** Every compaction decline emits both the existing `optimizerObserver` event and one structured `logger.warn` line (sessionId / triggerReason / target / estimated / reason); each assemble trim emits one structured `logger.info` line (trimmedMessages / tokensBefore / tokensAfterTarget / target / window source). A window fallback (no host window known) is logged as such.
 
 ### Added
 
