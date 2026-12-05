@@ -12,6 +12,16 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [Unreleased]
+
+### Changed
+
+- **Session recap now defaults to a single-line compact style.** `injectMode="recap"` reaches the engine's stable prefix as exactly one line — `[Session Recap] Last: <whatWereWeDoing, truncated to 200 chars> | Next: <whatIsNext>` — with no extra `[Session Recap — hash:...]` header, no newlines, and no Markdown bold headings, matching the low-noise recap style of Claude Code / Codex. The `RecapLoader` fallback chain (`session_summary` → session-related memories) and the claw-mem bridge signature `(query, memoryType?, limit?)` are unchanged. Owner-driven UX tuning.
+
+### Tests
+
+- Added `tests/session-resume/recap-formatter.test.ts` and updated `recap-loader` / `bootstrap` tests to pin the compact single-line contract, including newline collapsing and the 200-character truncation budget. Added `tests/engine-recap-injection.test.ts` to assert the real `assemble()` / `_buildStableSessionResume()` output on a memory-hit turn is the exact single-line recap block.
+
 ## [6.17.2] - 2026-12-02
 
 ### Fixed

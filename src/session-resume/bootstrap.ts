@@ -97,16 +97,10 @@ export class SessionResumeManager {
     if (this._config.injectMode === "disabled") return null;
 
     // v5.7.0: Return recap for recap mode
+    // v6.17.3: Single-line section — no prose wrapper, no newlines.
     if (this._config.injectMode === "recap") {
       if (!this._recap || !this._recap.formatted) return null;
-      return [
-        "[Session Recap]",
-        "The following summarizes your last session:",
-        "",
-        this._recap.formatted,
-        "",
-        "Use this context to continue where you left off.",
-      ].join("\n");
+      return `[Session Recap] ${this._recap.formatted}`;
     }
 
     // Original assembly for full/compact modes
