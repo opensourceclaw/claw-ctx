@@ -31,6 +31,35 @@ describe("SessionResumeManager", () => {
     expect(mgr.assemble()).toBeNull();
   });
 
+  it("v6.17.3: recap mode assembles a single-line section", async () => {
+    const mockMgr = {
+      search: vi.fn().mockResolvedValue([
+        {
+          content: JSON.stringify({
+            theme: "Ship the compact recap",
+            pendingTasks: ["Open the PR"],
+            timestamp: 1721660000000,
+            sessionId: "session-recap",
+          }),
+          score: 0.9,
+          timestamp: 1721660000000,
+          metadata: { session_id: "session-recap" },
+        },
+      ]),
+      store: vi.fn().mockResolvedValue({}),
+    };
+
+    const mgr = new SessionResumeManager(mockMgr, { injectMode: "recap" });
+    await mgr.bootstrap("session-recap");
+    const out = mgr.assemble();
+
+    expect(out).toBe(
+      "[Session Recap] Last: Ship the compact recap | Next: Open the PR",
+    );
+    expect(out).not.toContain("\n");
+    expect(out).not.toContain("**");
+  });
+
   it("afterTurn generates and stores summary", async () => {
     const mockMgr = makeMockManager();
     const mgr = new SessionResumeManager(mockMgr);

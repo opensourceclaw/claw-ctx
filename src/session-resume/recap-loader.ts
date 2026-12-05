@@ -9,11 +9,17 @@
  * - Improved time sorting with better null handling
  * - Added detailed logging for debugging
  *
+ * v6.17.3 Changes:
+ * - Injected recap text is a single-line compact string
+ *   (`Last: ... | Next: ...`) produced by RecapFormatter.
+ *   The fallback chain and memory search signature are unchanged.
+ *
  * Copyright 2026 Peter Cheng
  * Licensed under the Apache License, Version 2.0
  */
 
 import type { Recap, RecapLoadResult } from "./types.js";
+import { RecapFormatter } from "./recap-formatter.js";
 
 // Minimal MemoryManager interface for recap loading
 // v5.8.1: Uses bridge-compatible search signature: (query, memoryType, limit)
@@ -56,10 +62,13 @@ const defaultLogger: RecapLogger = {
 export class RecapLoader {
   private _manager: MemoryManager;
   private _logger: RecapLogger;
+  private _formatter: RecapFormatter;
 
   constructor(manager: MemoryManager, logger?: RecapLogger) {
     this._manager = manager;
     this._logger = logger ?? defaultLogger;
+    // v6.17.3: Injected recaps use the compact single-line style.
+    this._formatter = new RecapFormatter({ style: "compact" });
   }
 
   /**
@@ -331,31 +340,15 @@ export class RecapLoader {
   }
 
   /**
-   * Format recap for user-friendly display.
+   * Format recap for compact single-line injection.
    *
-   * v5.11.4: Accept optional extra fields to render pendingTasks and keyPoints
-   * when the source was a SessionSummary JSON. Falls back to the minimal
-   * whatWereWeDoing/whatIsNext pair for legacy records.
+   * v6.17.3: The output is always one line, e.g.
+   * `Last: <truncated to 200 chars> | Next: <whatIsNext>`.
+   * `extra` is accepted for interface stability but no longer rendered —
+   * pendingTasks/keyPoints would break the single-line contract and add
+   * the visual noise the owner asked us to remove.
    */
-  private formatRecap(recap: Recap, extra?: { pendingTasks?: string[]; keyPoints?: string[] }): string {
-    const lines: string[] = [
-      `📋 **Last Session**`,
-      ``,
-      `**What we were doing:** ${recap.whatWereWeDoing}`,
-      ``,
-      `**Next step:** ${recap.whatIsNext}`,
-    ];
-
-    if (extra?.pendingTasks && extra.pendingTasks.length > 0) {
-      lines.push(``, `**Pending tasks:**`);
-      for (const t of extra.pendingTasks.slice(0, 5)) lines.push(`- ${t}`);
-    }
-
-    if (extra?.keyPoints && extra.keyPoints.length > 0) {
-      lines.push(``, `**Key points:**`);
-      for (const p of extra.keyPoints.slice(0, 5)) lines.push(`- ${p}`);
-    }
-
-    return lines.join("\n");
+  private formatRecap(recap: Recap, _extra?: { pendingTasks?: string[]; keyPoints?: string[] }): string {
+    return this._formatter.format(recap);
   }
 }

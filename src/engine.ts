@@ -2771,6 +2771,9 @@ export class ClawContextEngine {
    * Uses session hash to create cacheable prefix.
    * v5.6.0: Uses cached ContextAssembler result if available.
    * v5.8.0: When injectMode="recap", uses SessionResumeManager directly.
+   * v6.17.3: recap mode emits the compact section as-is — one line, no
+   * `[Session Recap — hash:...]` header (that header used to add a newline
+   * and break the single-line contract on every memory-hit turn).
    */
   private _buildStableSessionResume(sessionId: string): string | undefined {
     const sessionHash = this._computeSessionHash(sessionId);
@@ -2790,7 +2793,10 @@ export class ClawContextEngine {
       try {
         const recapSection = this._sessionResume.assemble();
         if (recapSection) {
-          parts.push(`[Session Recap — hash:${sessionHash}]\n${this._sanitizeDynamicContent(recapSection)}`);
+          // v6.17.3: assemble() already returns exactly one compact line
+          // (`[Session Recap] Last: ... | Next: ...`). Keep the sanitizer,
+          // but do not prepend a hash header — it would inject a second line.
+          parts.push(this._sanitizeDynamicContent(recapSection));
         }
       } catch {
         // session resume assembly is non-blocking
