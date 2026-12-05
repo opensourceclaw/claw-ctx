@@ -47,13 +47,13 @@ function longTranscript(rounds: number): any[] {
   return messages;
 }
 
-function targetFor(overheadTokens: number): number {
-  const reserveTokens = resolveReserveTokens(WINDOW, undefined, {
+function targetFor(overheadTokens: number, contextWindow = WINDOW): number {
+  const reserveTokens = resolveReserveTokens(contextWindow, undefined, {
     reserveRatio: 0.7,
     overheadTokens,
   });
   return computeTargetTokens({
-    contextWindow: WINDOW,
+    contextWindow,
     reserveTokens,
     overheadTokens,
     targetRatio: 0.7,
@@ -91,16 +91,24 @@ describe("assemble() budget enforcement (v6.17.4)", () => {
     const lastUserAfter = [...result.messages].reverse().find((message: any) => message.role === "user");
     expect(lastUserAfter).toEqual(lastUserBefore);
 
-    // No tool result is left without its assistant tool_call (pairs move together).
+    // Tool calls and their results move as a pair in both directions.
     const seenToolCalls = new Set<string>();
+    const seenToolResults = new Set<string>();
     for (const message of result.messages as any[]) {
       if (message.role === "assistant" && Array.isArray(message.tool_calls)) {
         for (const call of message.tool_calls) seenToolCalls.add(String(call.id));
       }
       if (message.role === "tool") {
         expect(seenToolCalls.has(String(message.tool_call_id))).toBe(true);
+        seenToolResults.add(String(message.tool_call_id));
       }
     }
+    expect(seenToolCalls.size).toBeGreaterThan(0);
+    expect(seenToolResults).toEqual(seenToolCalls);
+
+    // The last two user/assistant rounds are protected.
+    const remainingUsers = (result.messages as any[]).filter((message) => message.role === "user");
+    expect(remainingUsers.slice(-2)).toEqual(messages.filter((message) => message.role === "user").slice(-2));
 
     // Structured observability.
     expect(
@@ -142,6 +150,27 @@ describe("assemble() budget enforcement (v6.17.4)", () => {
 
     expect(logger.info.mock.calls.some((call) => String(call[0]).includes("assemble budget window fallback"))).toBe(true);
     expect(result.messages.length).toBeLessThanOrEqual(messages.length);
+  });
+
+  it("falls back to compactThreshold when neither a window nor tokenBudget is known", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({ compactThreshold: 120_000 }, logger as never);
+    const messages = longTranscript(400);
+
+    const result = await engine.assemble({
+      sessionId: "fallback-threshold",
+      messages,
+    });
+
+    const fallback = logger.info.mock.calls
+      .map((call) => String(call[0]))
+      .find((line) => line.includes("assemble budget window fallback"));
+    expect(fallback).toContain('"source":"compactThreshold"');
+    expect(result.messages.length).toBeLessThan(messages.length);
+    expect(result.estimatedTokens).toBeLessThanOrEqual(
+      targetFor(result.requestOverheadTokens ?? 0, 120_000),
+    );
+    expect(result.estimatedTokens).toBeGreaterThan(0);
   });
 });
 
