@@ -17,7 +17,7 @@ export interface RecapFormatOptions {
   includeSessionId?: boolean;
   /** Maximum length for whatWereWeDoing (default: 200) */
   maxLength?: number;
-  /** Style for formatting (default: "friendly") */
+  /** Style for formatting (default: "compact") */
   style?: "friendly" | "compact" | "detailed";
 }
 
@@ -25,7 +25,8 @@ const DEFAULT_OPTIONS: Required<RecapFormatOptions> = {
   includeTimestamp: false,
   includeSessionId: false,
   maxLength: 200,
-  style: "friendly",
+  // v6.17.3: Compact is the default — injected recaps must stay single-line.
+  style: "compact",
 };
 
 /**
@@ -34,7 +35,7 @@ const DEFAULT_OPTIONS: Required<RecapFormatOptions> = {
  * Usage:
  *   const formatter = new RecapFormatter();
  *   const text = formatter.format(recap);
- *   console.log(text); // "📋 Last Session: ..."
+ *   console.log(text); // "Last: ... | Next: ..."
  */
 export class RecapFormatter {
   private _options: Required<RecapFormatOptions>;
@@ -47,7 +48,13 @@ export class RecapFormatter {
    * Format a recap for injection.
    */
   format(recap: Recap): string {
-    const truncated = this.truncate(recap.whatWereWeDoing, this._options.maxLength);
+    // v6.17.3: Compact output must be a single line, so collapse any
+    // newlines/whitespace before truncating.
+    const source =
+      this._options.style === "compact"
+        ? this.toSingleLine(recap.whatWereWeDoing)
+        : recap.whatWereWeDoing;
+    const truncated = this.truncate(source, this._options.maxLength);
 
     switch (this._options.style) {
       case "compact":
@@ -84,11 +91,11 @@ export class RecapFormatter {
   }
 
   /**
-   * Format in compact style.
+   * Format in compact style: one line, no Markdown headings.
+   * Example: `Last: ... | Next: ...`
    */
   private formatCompact(recap: Recap, truncated: string): string {
-    const parts = [`Last: ${truncated}`, `Next: ${recap.whatIsNext}`];
-    return parts.join(" | ");
+    return `Last: ${truncated} | Next: ${this.toSingleLine(recap.whatIsNext)}`;
   }
 
   /**
@@ -117,10 +124,17 @@ export class RecapFormatter {
   }
 
   /**
+   * Collapse all whitespace (including newlines) into single spaces.
+   */
+  private toSingleLine(text: string): string {
+    return text.replace(/\s+/g, " ").trim();
+  }
+
+  /**
    * Truncate text to max length.
    */
   private truncate(text: string, maxLength: number): string {
     if (text.length <= maxLength) return text;
-    return text.substring(0, maxLength - 3) + "...";
+    return text.substring(0, Math.max(0, maxLength - 3)) + "...";
   }
 }
