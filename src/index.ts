@@ -24,6 +24,7 @@
  */
 import { VERSION } from "./version.js";
 import { createClawContextEngine } from "./engine.js";
+import { resolveHostContextWindow } from "./host-window.js";
 import { modelProfileRegistry } from "./model-profile.js";
 import { ContextCapability } from "./capability/index.js";
 import { Type } from "@sinclair/typebox";
@@ -225,10 +226,31 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
 
   register(api: any) {
     const pluginConfig = (api as { pluginConfig?: Record<string, unknown> }).pluginConfig ?? {};
-    const config: { workspaceDir?: string; topK: number; debug: boolean; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown> } = {
+    // #33: resolve the model window from an explicit plugin value or the host
+    // config. Unknown stays undefined — never substitute compactThreshold.
+    const explicitWindow =
+      typeof pluginConfig.modelContextWindow === "number" &&
+      Number.isFinite(pluginConfig.modelContextWindow) &&
+      pluginConfig.modelContextWindow > 0
+        ? (pluginConfig.modelContextWindow as number)
+        : undefined;
+    const hostWindow = explicitWindow === undefined
+      ? resolveHostContextWindow((api as { config?: unknown }).config)
+      : undefined;
+    const modelContextWindow = explicitWindow ?? hostWindow?.contextWindow;
+    if (modelContextWindow !== undefined) {
+      api.logger.info(
+        `[claw-ctx] context window: ${modelContextWindow} tokens ` +
+          `(source=${explicitWindow !== undefined ? "plugin-config" : hostWindow?.source}, model=${hostWindow?.modelRef ?? "plugin-config"})`,
+      );
+    } else {
+      api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
+    }
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown> } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
+      modelContextWindow,
       // v6.13.0 P1/P3: opt-in passthrough (absent ⇒ default off = v6.11.x equivalent)
       stageTrigger: pluginConfig.stageTrigger && typeof pluginConfig.stageTrigger === "object"
         ? pluginConfig.stageTrigger as Record<string, unknown> : undefined,
@@ -336,6 +358,10 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
             messageCount: result.messages.length,
             confidenceReport: result.confidenceReport,
             autoCompact: result.autoCompact,
+            // #33: host-resolved model window (omitted when unknown).
+            ...(shared.engine?.getModelContextWindow?.() !== undefined
+              ? { contextWindow: shared.engine.getModelContextWindow() }
+              : {}),
             // v6.8.0: Role-aware injection reports (new fields, non-breaking)
             ...(result.roleConflicts !== undefined ? { roleConflicts: result.roleConflicts } : {}),
             ...(result.roleBreakdown !== undefined ? { roleBreakdown: result.roleBreakdown } : {}),

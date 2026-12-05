@@ -18,6 +18,10 @@
         "type": "boolean",
         "default": false
       },
+      "modelContextWindow": {
+        "type": "number",
+        "description": "Optional explicit model context window in tokens; when absent it is read from the host model config (never inferred from compactThreshold)"
+      },
       "compactThreshold": {
         "type": "number",
         "description": "Compaction trigger threshold (default: 100000)",
