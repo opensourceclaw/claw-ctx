@@ -1407,6 +1407,8 @@ export class ClawContextEngine {
     // Content is a string starting with the digest prefix (see _executeCompaction writer).
     let oldDigestText: string | null = null;
     let oldDigestRound: number | null = null;
+    // v6.18.0: lineage of the digest that compaction may have to supersede.
+    let oldDigestSupersededSourceIds: string[] | null = null;
     if (STRUCTURAL_DIGEST_ENABLED) {
       for (let i = msgEntries.length - 1; i >= 0; i--) {
         const c = msgEntries[i].message?.content;
@@ -1419,7 +1421,12 @@ export class ClawContextEngine {
             // not in the text form (v1 is intentionally round-less; parseDigest
             // rebuilds rounds at 0). Absent counter → restart count at 1.
             try {
-              oldDigestRound = (JSON.parse(line.line).digestRound as number) ?? null;
+              const parsedLine = JSON.parse(line.line);
+              oldDigestRound = (parsedLine.digestRound as number) ?? null;
+              const lineage = parsedLine?.derived?.sourceEntryIds;
+              if (oldDigestSupersededSourceIds === null && Array.isArray(lineage)) {
+                oldDigestSupersededSourceIds = lineage.filter((id: unknown): id is string => typeof id === "string");
+              }
             } catch {
               oldDigestRound = null;
             }
@@ -1506,7 +1513,21 @@ export class ClawContextEngine {
         minKeepFloor: this.config.minKeepFloor,
       });
       const selection = selectNewestWithinBudget(msgTokens, targetTokens, keepConfig);
-      const keepFrom = selection.indices.length > 0 ? selection.indices[0] : sourceEntries.length;
+      let keepFrom = selection.indices.length > 0 ? selection.indices[0] : sourceEntries.length;
+      // v6.18.0: an empty keep set is never acceptable. If the dual constraint
+      // still selected nothing (defensive: floor guard in the policy), keep the
+      // newest message so the model keeps the turn it is answering.
+      if (selection.indices.length === 0 && sourceEntries.length > 0) {
+        this.logger.warn(
+          "[claw-ctx] keep set empty after selection — falling back to newest message",
+        );
+        keepFrom = sourceEntries.length - 1;
+      } else if (selection.floorOverBudget) {
+        this.logger.info(
+          `[claw-ctx] keep set: newest message ${selection.tokens}t exceeds keep budget ` +
+            `${Math.floor(targetTokens * keepConfig.keepBudgetRatio)}t — kept over budget (floor wins)`,
+        );
+      }
 
       removedCount = keepFrom;
 
@@ -1603,11 +1624,43 @@ export class ClawContextEngine {
       }
     }
 
+    // v6.18.0 (§5.3 small-window budget): the digest is an *additive* derived
+    // artifact. On a small window a digest carried over from a larger one can be
+    // bigger than the whole message target; writing it back would leave the
+    // compaction permanently in the `digest-capped` exception — every round
+    // reports success while the transcript can never fit. Measure the output
+    // first and drop the carried digest when the summary + kept set already need
+    // the room. A dropped digest is *superseded*, never silently lost: the
+    // removed ids are appended to this round's summary source ids below.
+    let digestSuperseded = false;
+    if (digestEntryLine !== null && digestInfo !== null) {
+      const keptTokensAfterFold = keptMsgs.reduce((sum, m) => sum + this._estimateMessageTokens(m.message), 0);
+      const fixedFloor = fixedDerivedTokens + foldedTokens + estimateTokens(summaryBlock) + digestInfo.tokens;
+      const digestShare = Math.max(64, Math.ceil(targetTokens * 0.05));
+      if (keptTokensAfterFold + fixedFloor > targetTokens && digestInfo.tokens > digestShare) {
+        digestSuperseded = true;
+        this.logger.warn(
+          `[claw-ctx] structural digest superseded: ${digestInfo.tokens}t > digest share ${digestShare}t ` +
+            `and kept ${keptTokensAfterFold}t + summary ${estimateTokens(summaryBlock)}t + derived ${fixedDerivedTokens}t ` +
+            `exceeds target ${targetTokens}t — dropping the carried digest`,
+        );
+        digestEntryLine = null;
+        oldDigestText = null;
+        digestInfo = null;
+      }
+    }
+
     const removedIds = removedMsgs
       .map((e) => {
         try { return JSON.parse(e.line).id; } catch { return undefined; }
       })
       .filter((id): id is string => typeof id === "string" && id.length > 0);
+    // v6.18.0: when the carried digest was dropped, its source ids ride along on
+    // this round's summary so the chain back to the originals stays complete.
+    let supersededSourceIds: string[] = [];
+    if (digestSuperseded && oldDigestSupersededSourceIds !== null) {
+      supersededSourceIds = oldDigestSupersededSourceIds;
+    }
     const summaryEntryLine = JSON.stringify({
       type: "message",
       id: this._makeId(),
@@ -1616,7 +1669,7 @@ export class ClawContextEngine {
       derived: makeDerivedMeta({
         derivedBy: "compaction-summary",
         sourceSessionId: sessionId,
-        sourceEntryIds: removedIds,
+        sourceEntryIds: supersededSourceIds.length > 0 ? [...removedIds, ...supersededSourceIds] : removedIds,
         round: digestRound ?? undefined,
       }),
       message: { role: "user", content: summaryBlock },

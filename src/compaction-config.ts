@@ -50,6 +50,13 @@ export interface KeepSelection {
   budgetLimited: boolean;
   /** True when the hard floor was reached with the budget already exhausted. */
   floorLimited: boolean;
+  /**
+   * v6.18.0: true when the newest message alone exceeds the keep-set budget.
+   * `keepBudgetRatio × targetTokens` is a *preference*, not a hard cap; when it
+   * cannot hold even one message, dropping every message is worse than keeping
+   * the newest one over budget, so the walk adds it anyway.
+   */
+  floorOverBudget: boolean;
 }
 
 /**
@@ -73,6 +80,7 @@ export function selectNewestWithinBudget(
   let tokens = 0;
   let budgetLimited = false;
   let floorLimited = false;
+  let floorOverBudget = false;
 
   for (let i = total - 1; i >= 0 && keep.length < maxKeep; i--) {
     const t = Math.max(0, msgTokens[i] ?? 0);
@@ -80,11 +88,18 @@ export function selectNewestWithinBudget(
       budgetLimited = true;
       break;
     }
+    // v6.18.0: the hard floor wins over the budget preference. Before this,
+    // a newest message larger than the budget left the keep set EMPTY while
+    // still reporting a successful compaction — the transcript then held only
+    // a summary, the model lost the conversation it was answering, and the
+    // next request was re-estimated from an empty window (observed live:
+    // mid-turn valve firing 50× and then a genuine context overflow).
+    if (tokens + t > budget) floorOverBudget = true;
     keep.push(i + offset);
     tokens += t;
     if (tokens > budget && keep.length >= floor) floorLimited = true;
   }
 
   keep.reverse();
-  return { indices: keep, tokens, budgetLimited, floorLimited };
+  return { indices: keep, tokens, budgetLimited, floorLimited, floorOverBudget };
 }
