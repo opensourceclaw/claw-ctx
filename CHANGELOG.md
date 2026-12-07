@@ -12,6 +12,37 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.18.0] - 2026-12-07
+
+### Fixed
+
+- **Keep-set floor (empty compaction)** — `selectNewestWithinBudget` could return an
+  EMPTY keep set when the newest message alone exceeded `keepBudgetRatio × targetTokens`
+  while still reporting a successful compaction; the transcript then kept only a summary,
+  the live turn was lost, and the next request was re-estimated from an empty window.
+  The hard floor (`minKeepFloor`) now wins over the budget preference, `keepFrom` falls
+  back to the newest message defensively, and the over-budget keep is logged.
+  (`src/compaction-config.ts`, `src/engine.ts`)
+- **Structural digest superseded on small windows** — a digest carried over from a larger
+  window could be bigger than the whole message target, leaving every round in the
+  `digest-capped` exception forever. The carried digest is now dropped when kept + summary
+  + fixed derived + digest exceeds the target and the digest is over its 5% share; the
+  dropped digest's `sourceEntryIds` are folded into the new summary's lineage so the chain
+  to the originals stays complete. (`src/engine.ts`)
+
+### Evidence
+
+- Live trace (2026-12-07): `mid-turn valve` fired 50× on one session while no compaction
+  ever converged, ending in a real provider overflow (`estimated input 1077309 leaves
+  0 output tokens`), with host recovery reporting `session file not found`.
+
+### Tests
+
+- `tests/unit/keep-floor-overflow.test.ts` — floor-wins, over-budget keep, empty-set guard,
+  normal path, defaults pinned.
+- `tests/engine.test.ts`, `tests/structural-digest-compaction.test.ts`,
+  `tests/channel-separation.test.ts`, `tests/unit/digest-capped.test.ts` — 136 passing.
+
 ## [6.17.4] - 2026-12-05
 
 ### Fixed
