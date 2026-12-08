@@ -1166,47 +1166,52 @@ export class ClawContextEngine {
         });
         return { ok: true, compacted: false, reason, result: { tokensBefore: cur, tokensAfter: cur } };
       }
-      // v6.19.1: the host's preflight-compaction path calls compact() with force
-      // AND preflightRequired (budget trigger). In a sqlite-only session there is
-      // no jsonl file to persist to, and the previous `ok:false` made
-      // settleFailedPreflightCompaction throw "Preflight compaction required but
-      // failed: cannot persist…", dropping the turn. The durable budget is
-      // already enforced in-memory by assemble() (same contract as the auto
-      // branch above), so report the in-memory cutoff as a completed compaction
-      // at the target; the host can then proceed to the model call. Explicit
-      // (non-preflight) force compactions keep the actionable failure below.
-      const preflightRequired =
-        p.force === true && (p as any).preflightRequired === true;
-      if (preflightRequired) {
+      // v6.19.2 (r2 finding C-1): the host's preflight-compaction path calls
+      // compact() with force AND runtimeContext.forceReason = "preflight_required".
+      // The host never sends a top-level `preflightRequired` key: in
+      // dist/compact.queued-*.mjs it folds that flag into `force` and into
+      // runtimeContext.forceReason only. Matching the top-level key (v6.19.1)
+      // made this branch unreachable — dead code that changed nothing live.
+      // Do NOT match runtimeContext.preflightCompactionTrigger: the host also
+      // sets it for manual compaction of a huge transcript (transcript_bytes).
+      //
+      // In a sqlite-only session there is no jsonl file to persist to, so the
+      // durable budget is already enforced in-memory by assemble(); report that
+      // as a completed (non-persisted) compaction so the host can proceed to
+      // the model call. Explicit, non-preflight force compactions keep the
+      // actionable failure below (C-5).
+      const isPreflight = p.runtimeContext?.forceReason === "preflight_required";
+      if (p.force === true && isPreflight) {
         const targetBudget = Math.max(
           0,
           (p.tokenBudget ?? baseThreshold) - crossDomainReserve - ciReserve,
         );
-        // The host's settleFailedPreflightCompaction throws when
-        // tokensBefore > contextTokenBudget; report the in-memory cutoff just
-        // below the request window (targetRatio leaves headroom for output).
-        // v6.19.2: never report a number above what the caller already had —
-        // the host derives the next turn's preflight from this figure, so an
-        // inflated tokensAfter re-trips the same preflight without any new
-        // growth, which is the loop that bricked the affected session.
-        const cutoff =
-          targetBudget > 0
-            ? Math.floor(targetBudget * BUDGET_RATIOS.targetRatio)
-            : cur;
-        const tokensAfter = Math.min(cur, cutoff);
+        // C-3: tokensAfter MUST be reported (= tokensBefore). Nothing was
+        // persisted, so reporting a smaller figure would misstate the memory
+        // view; the host still consumes these two fields
+        // (lastCompactionTokensAfter / currentContextSnapshot.tokens).
         const reason = "session file absent — in-memory budget enforced at assemble()";
-        this._recordCompactionSkipped({
+        // C-4: structured audit event, no new public API.
+        optimizerObserver.emitCompactionCompleted({
           sessionId: p.sessionId,
           triggerReason,
-          reason,
-          estimatedTokens: cur,
-          targetTokens: targetBudget > 0 ? targetBudget : effectiveThreshold,
+          tokensBefore: cur,
+          tokensAfter: cur,
+          removedMessages: 0,
+          keptMessages: 0,
+          durationMs: 0,
+          persisted: false,
+          source: "sqlite_only",
+          effectiveBudget: targetBudget > 0 ? targetBudget : effectiveThreshold,
         });
         return {
           ok: true,
           compacted: true,
           reason,
-          result: { tokensBefore: cur, tokensAfter },
+          // C-3: the host reads result.tokensBefore/tokensAfter to update
+          // lastCompactionTokensAfter and currentContextSnapshot; omitting them
+          // leaves both stale.
+          result: { tokensBefore: cur, tokensAfter: cur },
         };
       }
       const reason = "cannot persist compaction without session file; assemble() enforces budget in-memory";
