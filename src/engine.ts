@@ -1625,24 +1625,32 @@ export class ClawContextEngine {
     }
 
     // v6.18.0 (§5.3 small-window budget): the digest is an *additive* derived
-    // artifact. On a small window a digest carried over from a larger one can be
-    // bigger than the whole message target; writing it back would leave the
-    // compaction permanently in the `digest-capped` exception — every round
-    // reports success while the transcript can never fit. Measure the output
-    // first and drop the carried digest when the summary + kept set already need
-    // the room. A dropped digest is *superseded*, never silently lost: the
-    // removed ids are appended to this round's summary source ids below.
+    // artifact, and on a small window one carried over from a larger one can be
+    // larger than the whole message target.
+    //
+    // v6.18.0-r1 (rebase onto v6.17.4): the first cut superseded on
+    // `kept + summary + derived + digest > target` with a 5% digest share, which
+    // fires on essentially every small window (the digest has a hard
+    // DIGEST_MAX_TOKENS capacity of 4096, so it dwarfs a small target by itself).
+    // That was too blunt and is now narrowed to the single case it is actually
+    // for: the digest alone does not fit the *message budget* — i.e. it is larger
+    // than the target with the summary and fixed derived content already charged.
+    // Keeping it there cannot converge without evicting the live turn, so it is
+    // superseded. A digest that is merely large but still fits the budget stays,
+    // and the `digest-capped` path keeps covering the window-vs-target gap.
+    //
+    // A dropped digest is *superseded*, never silently lost: the removed ids are
+    // appended to this round's summary source ids below.
     let digestSuperseded = false;
     if (digestEntryLine !== null && digestInfo !== null) {
-      const keptTokensAfterFold = keptMsgs.reduce((sum, m) => sum + this._estimateMessageTokens(m.message), 0);
-      const fixedFloor = fixedDerivedTokens + foldedTokens + estimateTokens(summaryBlock) + digestInfo.tokens;
-      const digestShare = Math.max(64, Math.ceil(targetTokens * 0.05));
-      if (keptTokensAfterFold + fixedFloor > targetTokens && digestInfo.tokens > digestShare) {
+      const messageBudget = targetTokens - estimateTokens(summaryBlock) - fixedDerivedTokens;
+      if (digestInfo.tokens > Math.max(64, messageBudget)) {
+        const keptTokensAfterFold = keptMsgs.reduce((sum, m) => sum + this._estimateMessageTokens(m.message), 0);
         digestSuperseded = true;
         this.logger.warn(
-          `[claw-ctx] structural digest superseded: ${digestInfo.tokens}t > digest share ${digestShare}t ` +
-            `and kept ${keptTokensAfterFold}t + summary ${estimateTokens(summaryBlock)}t + derived ${fixedDerivedTokens}t ` +
-            `exceeds target ${targetTokens}t — dropping the carried digest`,
+          `[claw-ctx] structural digest superseded: ${digestInfo.tokens}t exceeds the ${messageBudget}t message budget ` +
+            `(target ${targetTokens}t, summary ${estimateTokens(summaryBlock)}t, derived ${fixedDerivedTokens}t, kept ${keptTokensAfterFold}t) ` +
+            `— keeping it cannot converge without evicting the live turn; dropping the carried digest`,
         );
         digestEntryLine = null;
         oldDigestText = null;
