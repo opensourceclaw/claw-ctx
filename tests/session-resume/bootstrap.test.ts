@@ -115,7 +115,8 @@ describe("SessionResumeManager", () => {
   });
 
   it("getHistory returns loaded history", async () => {
-    const mgr = new SessionResumeManager(makeMockManager());
+    // getHistory() is the full/compact history surface; recap uses _recap.
+    const mgr = new SessionResumeManager(makeMockManager(), { injectMode: "full" });
     expect(mgr.getHistory()).toBeNull();
     await mgr.bootstrap("session-1");
     expect(mgr.getHistory()).not.toBeNull();
@@ -141,6 +142,7 @@ describe("SessionResumeManager", () => {
     const mgr = new SessionResumeManager(makeMockManager(), { maxHistorySessions: 5 });
     const config = mgr.getConfig();
     expect(config.maxHistorySessions).toBe(5);
-    expect(config.injectMode).toBe("full");
+    // v6.19.0: recap is the default inject mode.
+    expect(config.injectMode).toBe("recap");
   });
 });
