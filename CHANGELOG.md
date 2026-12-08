@@ -42,6 +42,7 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
   normal path, defaults pinned.
 - `tests/engine.test.ts`, `tests/structural-digest-compaction.test.ts`,
   `tests/channel-separation.test.ts`, `tests/unit/digest-capped.test.ts` — 136 passing.
+- Acceptance (2026-12-08, `0db88ba9`): 141 files / 1613 passed / 6 skipped / 0 failed; `tsc --noEmit` clean.
 
 ## [6.17.4] - 2026-12-05
 
