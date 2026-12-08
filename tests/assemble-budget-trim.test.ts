@@ -321,6 +321,23 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.compacted).toBe(false);
   });
 
+  // K-13 (Vision r2): runtimeContext present but forceReason ABSENT
+  // (host embedded path sends no forceReason at all) must not enter the branch.
+  it("force with runtimeContext but undefined forceReason does NOT enter the branch", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact(
+      hostPreflightPayload({
+        sessionId: "no-forcereason",
+        runtimeContext: { preflightCompactionTrigger: "tokens" },
+      }),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toContain("cannot persist compaction without session file");
+  });
+
   it("emits one structured warning on every decline path", async () => {
     const logger = loggerSpy();
     const engine = createClawContextEngine({}, logger as never);
