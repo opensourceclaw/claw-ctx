@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createClawContextEngine } from "../src/engine.js";
 import { computeTargetTokens, resolveReserveTokens } from "../src/request-budget.js";
+import { optimizerObserver } from "../src/obs/optimizer-observer.js";
 
 const WINDOW = 200_000;
 const FILLER = "lorem ipsum dolor sit amet ".repeat(30); // ~810 chars ≈ 200 tokens
@@ -224,47 +225,100 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.reason).toContain("below threshold");
   });
 
-  it("v6.19.1: host preflight (force + preflightRequired) reports the in-memory cutoff as compacted", async () => {
-    const logger = loggerSpy();
-    const engine = createClawContextEngine({}, logger as never);
-    const result = await engine.compact({
+  // v6.19.2 r2: these tests used to pass a top-level `preflightRequired`,
+  // which the host never sends (it folds the flag into `force` and
+  // runtimeContext.forceReason only — see dist/compact.queued-*.mjs).
+  // They now run the host's real payload shape.
+  const hostPreflightPayload = (over: Record<string, unknown> = {}) =>
+    ({
       sessionId: "preflight-no-file",
+      sessionKey: "agent:main:test",
       sessionFile: missingFile,
       currentTokenCount: 900_000,
       tokenBudget: 1_000_000,
       force: true,
-      // the host sends this on the preflight-compaction path
-      preflightRequired: true,
-    } as never);
+      runtimeContext: {
+        forceReason: "preflight_required",
+        preflightCompactionTrigger: "tokens",
+      },
+      ...over,
+    }) as never;
+
+  it("host preflight (force + runtimeContext.forceReason) reports compacted, tokensAfter === tokensBefore", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact(hostPreflightPayload());
 
     expect(result.ok).toBe(true);
     expect(result.compacted).toBe(true);
     expect(result.reason).toContain("in-memory budget enforced at assemble()");
-    // Reported below the window so the host's exceedsContextWindow() settles.
     expect(result.result?.tokensBefore).toBe(900_000);
-    expect(result.result?.tokensAfter).toBeLessThan(1_000_000);
-    expect(result.result?.tokensAfter).toBeGreaterThan(0);
-    // Never inflated: reporting above tokensBefore would re-trip the host's
-    // preflight on the next turn with no new growth (v6.19.2).
-    expect(result.result!.tokensAfter!).toBeLessThanOrEqual(900_000);
+    // Nothing was persisted, so the honest figure is the unchanged memory view.
+    expect(result.result?.tokensAfter).toBe(900_000);
   });
 
-  it("v6.19.2: preflight reports never inflate above what the caller had", async () => {
+  it("preflight compaction emits one structured audit event with persisted:false", async () => {
+    const events: Array<{ event: string; data: any }> = [];
+    const prev = optimizerObserver.getEventBus();
+    optimizerObserver.setEventBus({
+      emit: (event: string, data: unknown) => events.push({ event, data }),
+    });
+    try {
+      const engine = createClawContextEngine({}, loggerSpy() as never);
+      await engine.compact(hostPreflightPayload());
+    } finally {
+      optimizerObserver.setEventBus(prev);
+    }
+
+    const completed = events.filter((e) => e.event === "ctx.compaction.completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0].data.persisted).toBe(false);
+    expect(completed[0].data.source).toBe("sqlite_only");
+    expect(completed[0].data.tokensBefore).toBe(900_000);
+    expect(completed[0].data.effectiveBudget).toBeGreaterThan(0);
+    // No skip event on this path — it is a (non-persisted) completion.
+    expect(events.some((e) => e.event === "ctx.compaction.skipped")).toBe(false);
+  });
+
+  it("host preflight over budget also reports tokensAfter === tokensBefore (never inflated, never shrunk)", async () => {
     const logger = loggerSpy();
     const engine = createClawContextEngine({}, logger as never);
-    const result = await engine.compact({
-      sessionId: "preflight-no-file-small",
-      sessionFile: missingFile,
-      currentTokenCount: 50_000,
-      tokenBudget: 1_000_000,
-      force: true,
-      preflightRequired: true,
-    } as never);
+    const result = await engine.compact(
+      hostPreflightPayload({
+        sessionId: "preflight-no-file-huge",
+        currentTokenCount: 5_000_000,
+        tokenBudget: 1_000_000,
+      }),
+    );
 
     expect(result.ok).toBe(true);
     expect(result.compacted).toBe(true);
-    expect(result.result?.tokensBefore).toBe(50_000);
-    expect(result.result?.tokensAfter).toBe(50_000);
+    expect(result.result?.tokensBefore).toBe(5_000_000);
+    expect(result.result?.tokensAfter).toBe(5_000_000);
+  });
+
+  it("manual force with preflightCompactionTrigger but forceReason=manual does NOT enter the branch", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact(
+      hostPreflightPayload({
+        sessionId: "manual-force-no-file",
+        runtimeContext: { forceReason: "manual", preflightCompactionTrigger: "transcript_bytes" },
+      }),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toContain("cannot persist compaction without session file");
+  });
+
+  it("force with no runtimeContext at all does NOT enter the branch", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact(hostPreflightPayload({ runtimeContext: undefined }));
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
   });
 
   it("emits one structured warning on every decline path", async () => {

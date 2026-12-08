@@ -24,6 +24,12 @@ export interface CompactionCompletedEventData {
   durationMs: number;
   digestRounds?: number;
   digestTokens?: number;
+  /** false when the compaction was answered in-memory only (e.g. sqlite-only session). */
+  persisted?: boolean;
+  /** where the in-memory decision came from (e.g. "sqlite_only"). */
+  source?: string;
+  /** the effective in-memory budget the decision was made against. */
+  effectiveBudget?: number;
 }
 
 export interface CompactionSkippedEventData {

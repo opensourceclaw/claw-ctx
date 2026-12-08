@@ -16,22 +16,32 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
 
 ### Fixed
 
-- **Host preflight compaction no longer bricks a sqlite-only session** —
+- **Host preflight compaction is now actually answered in a sqlite-only session** —
   OpenClaw's preflight-compaction path calls the engine's `compact()` with
-  `force` + `preflightRequired` when a request approaches the window. In a
-  session whose transcript lives only in sqlite there is no jsonl file to
-  persist to, and the engine answered `ok:false`, so the host threw
-  `Preflight compaction required but failed: session file not found` and the
-  turn failed with *"⚠️ This conversation is too long…"* while `assemble()`
-  was already enforcing the budget in memory. The engine now reports that
-  in-memory cutoff as a completed compaction (`compacted:true`, `tokensAfter`
-  just below the request window) for exactly that preflight shape; explicit
-  (non-preflight) `force` compactions keep their actionable failure, and the
-  `auto` decline path is unchanged.
-- **The reported cutoff never inflates past the caller's own count** — a
-  `tokensAfter` larger than `tokensBefore` would describe compaction as having
-  grown the history, so the reported cutoff is now
-  `min(tokensBefore, window × targetRatio)`.
+  `force` and `runtimeContext.forceReason: "preflight_required"`. The host never
+  sends a top-level `preflightRequired` key (it folds the flag into `force` and
+  `forceReason` only), so v6.19.1's branch on that key was dead code and live
+  behaviour was unchanged. The engine now matches the host's real signal and
+  reports the in-memory cutoff that `assemble()` already enforces as a
+  completed, **non-persisted** compaction: `ok:true`, `compacted:true`,
+  `result.tokensBefore === result.tokensAfter` (nothing was written, so the
+  honest memory view is unchanged), plus a structured
+  `ctx.compaction.completed` audit event with `persisted:false`,
+  `source:"sqlite_only"` and the effective budget. Explicit (non-preflight)
+  `force` compactions and manual compaction with `forceReason:"manual"` keep
+  their actionable failure; the `auto` decline path is unchanged.
+
+### Known limitation
+
+- **Over-window turns in a sqlite-only session still fail** — the host decides
+  `settleFailedPreflightCompaction` by comparing the session's real
+  `currentTokenCount` against the context window, and no component in a
+  sqlite-only session can shrink that figure. This release removes the failure
+  noise for turns that are under the window; a session already past it will
+  still throw every turn. The durable fix is host-side: treat "no compactable
+  medium" as a benign skip, or let a context engine declare
+  `cannotCompact: sqlite_only` and have the host fall back. Reported to the
+  owner as part of rc.2.
 
 ## [6.19.0] - 2026-12-08
 
