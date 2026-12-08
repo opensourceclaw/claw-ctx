@@ -319,7 +319,7 @@ describe("v2 claims and channel separation", () => {
   it("keeps the serialized digest within the 4096-token capacity", async () => {
     const dir = mkTemp();
     try {
-      const raw = Array.from({ length: 60 }, (_, i) =>
+      const raw = Array.from({ length: 200 }, (_, i) =>
         msg(`sig-${i}`, `We decided to use file-${i}.ts because it is stable. ${filler}`)
       );
       const file = sessionFile(dir, raw);
@@ -330,7 +330,9 @@ describe("v2 claims and channel separation", () => {
       const result = await engine.compact({
         sessionId: "sess",
         sessionFile: file,
-        tokenBudget: 2000,
+        // v6.18.0 contract split (ruling B): a roomy window keeps the digest, so
+        // the capacity assertion below is exercised rather than the supersede path.
+        tokenBudget: 60000,
         force: false,
       });
       expect(result.compacted).toBe(true);
@@ -366,25 +368,57 @@ describe("v2 claims and channel separation", () => {
         { workspaceDir: dir, compressionStrategy: "legacy", sessionResume: false },
         { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as any,
       );
-      const result = await engine.compact({
+      // v6.18.0 contract split (Peter 2026-12-08, ruling B):
+      //   - large window → the ledger survives intact (the original P2-A intent);
+      //   - small window → the digest is *superseded* rather than blowing the
+      //     budget, but never silently: its source ids ride on the summary.
+      // The old single assertion demanded both at once, which is physically
+      // impossible: 20 claims at the 512-char span cap need ~4.0k tokens, more
+      // than `tokenBudget: 3000`'s whole target (1470).
+      const readEntries = (): any[] =>
+        fs.readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const findDigest = (es: any[]): any =>
+        es.find((o) => typeof o.message?.content === "string" && o.message.content.includes("STRUCTURAL-DIGEST"));
+
+      // ── small window: superseded, lineage preserved ──────────────────────
+      const small = await engine.compact({
         sessionId: "sess",
         sessionFile: file,
         tokenBudget: 3000,
         force: false,
       });
-      expect(result.compacted).toBe(true);
+      expect(small.compacted).toBe(true);
+      expect(findDigest(readEntries())).toBeUndefined();
+      const smallSummary = readEntries().find(
+        (o) => typeof o.message?.content === "string" && o.message.content.startsWith("[Compacted History"),
+      );
+      expect(smallSummary).toBeDefined();
 
-      const digest = fs
-        .readFileSync(file, "utf-8")
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l))
-        .find((o) => typeof o.message?.content === "string" && o.message.content.includes("STRUCTURAL-DIGEST"));
-      const parsed = parseDigest(digest.message.content)!;
-      const claims = parsed.claims ?? [];
-      // Before the P2-A fix this dropped to ~7/20; the ledger must now survive intact.
-      expect(claims).toHaveLength(CLAIM_ROUND_LIMIT);
-      expect(tok(digest.message.content)).toBeLessThanOrEqual(DIGEST_MAX_TOKENS);
+      // ── large window: the ledger survives whole ──────────────────────────
+      const roomy = sessionFile(
+        mkTemp(),
+        Array.from({ length: 200 }, (_, i) =>
+          msg(
+            `dense-${i}`,
+            `We decided to use file-${i}.ts, rejected the shim approach because it failed, ` +
+              `pending next step for task-${i}. ${filler}`,
+          ),
+        ),
+      );
+      const large = await createClawContextEngine(
+        { workspaceDir: path.dirname(roomy), compressionStrategy: "legacy", sessionResume: false },
+        { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as any,
+      ).compact({ sessionId: "sess", sessionFile: roomy, tokenBudget: 60000, force: false });
+      expect(large.compacted).toBe(true);
+      const wideDigest = findDigest(
+        fs.readFileSync(roomy, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l)),
+      );
+      expect(wideDigest).toBeDefined();
+      const parsed = parseDigest(wideDigest.message.content)!;
+      // Before the P2-A fix this dropped to ~7/20; on a roomy window it survives.
+      expect(parsed.claims ?? []).toHaveLength(CLAIM_ROUND_LIMIT);
+      expect(tok(wideDigest.message.content)).toBeLessThanOrEqual(DIGEST_MAX_TOKENS);
+      fs.rmSync(path.dirname(roomy), { recursive: true, force: true });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
