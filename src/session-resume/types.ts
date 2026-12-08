@@ -56,7 +56,12 @@ export interface SessionResumeConfig {
   maxAgeHours: number;
   /** Minimum relevance score threshold (default: 0.3) */
   minRelevance: number;
-  /** How to inject history */
+  /**
+   * How to inject history.
+   * v6.19.0: defaults to "recap" — cold starts and gateway reconnects inject a
+   * single line instead of the full history block. Explicit "full" keeps the
+   * complete `[Session History]` section for callers that need it.
+   */
   injectMode: "full" | "compact" | "recap" | "disabled";
   /** Store summary every afterTurn (default: true) */
   storeOnEveryTurn: boolean;
@@ -85,7 +90,9 @@ export const DEFAULT_SESSION_RESUME_CONFIG: SessionResumeConfig = {
   maxHistorySessions: 3,
   maxAgeHours: 48,
   minRelevance: 0.3,
-  injectMode: "full",
+  // v6.19.0: recap by default — no full history block on cold start/reconnect.
+  // Explicit injectMode: "full" preserves the legacy full-history behavior.
+  injectMode: "recap",
   storeOnEveryTurn: true,
 };
 

@@ -68,7 +68,9 @@ describe("cold-start continuity injection", () => {
     ).toBe(true);
 
     const engine = createClawContextEngine(
-      { workspaceDir: process.cwd() },
+      // This suite pins the full-history reset path, so opt in explicitly.
+      // v6.19.0 changed the default injectMode to "recap".
+      { workspaceDir: process.cwd(), sessionResume: { injectMode: "full" } },
       logger,
       manager as never,
     );
@@ -100,7 +102,8 @@ describe("cold-start continuity injection", () => {
     const bootstrapSpy = vi.spyOn(SessionResumeManager.prototype, "bootstrap");
     try {
       const engine = createClawContextEngine(
-        { workspaceDir: process.cwd() },
+        // Same full-history path as the first case; explicit after v6.19.0.
+        { workspaceDir: process.cwd(), sessionResume: { injectMode: "full" } },
         logger,
         manager as never,
       );
