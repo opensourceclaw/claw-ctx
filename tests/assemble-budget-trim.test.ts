@@ -224,6 +224,49 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.reason).toContain("below threshold");
   });
 
+  it("v6.19.1: host preflight (force + preflightRequired) reports the in-memory cutoff as compacted", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact({
+      sessionId: "preflight-no-file",
+      sessionFile: missingFile,
+      currentTokenCount: 900_000,
+      tokenBudget: 1_000_000,
+      force: true,
+      // the host sends this on the preflight-compaction path
+      preflightRequired: true,
+    } as never);
+
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(true);
+    expect(result.reason).toContain("in-memory budget enforced at assemble()");
+    // Reported below the window so the host's exceedsContextWindow() settles.
+    expect(result.result?.tokensBefore).toBe(900_000);
+    expect(result.result?.tokensAfter).toBeLessThan(1_000_000);
+    expect(result.result?.tokensAfter).toBeGreaterThan(0);
+    // Never inflated: reporting above tokensBefore would re-trip the host's
+    // preflight on the next turn with no new growth (v6.19.2).
+    expect(result.result!.tokensAfter!).toBeLessThanOrEqual(900_000);
+  });
+
+  it("v6.19.2: preflight reports never inflate above what the caller had", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    const result = await engine.compact({
+      sessionId: "preflight-no-file-small",
+      sessionFile: missingFile,
+      currentTokenCount: 50_000,
+      tokenBudget: 1_000_000,
+      force: true,
+      preflightRequired: true,
+    } as never);
+
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(true);
+    expect(result.result?.tokensBefore).toBe(50_000);
+    expect(result.result?.tokensAfter).toBe(50_000);
+  });
+
   it("emits one structured warning on every decline path", async () => {
     const logger = loggerSpy();
     const engine = createClawContextEngine({}, logger as never);
