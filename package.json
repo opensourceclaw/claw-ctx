@@ -9,7 +9,7 @@
     "access": "restricted"
   },
   "bin": {
-    "claw-ctx": "./dist/cli.js"
+    "claw-ctx": "dist/cli.js"
   },
   "engines": {
     "node": ">=18"
@@ -41,7 +41,7 @@
     }
   },
   "scripts": {
-    "build": "node scripts/gen-version.mjs && tsc && cp openclaw.plugin.json dist/",
+    "build": "node scripts/gen-version.mjs && tsc && cp openclaw.plugin.json dist/ && chmod +x dist/cli.js",
     "lint": "eslint src/",
     "setup": "git config core.hooksPath .githooks || echo '[setup] not a git checkout — core.hooksPath skipped'",
     "postinstall": "node scripts/postinstall-hooks.mjs",
