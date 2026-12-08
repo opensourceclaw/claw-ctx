@@ -12,6 +12,27 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.19.2] - 2026-12-08
+
+### Fixed
+
+- **Host preflight compaction no longer bricks a sqlite-only session** —
+  OpenClaw's preflight-compaction path calls the engine's `compact()` with
+  `force` + `preflightRequired` when a request approaches the window. In a
+  session whose transcript lives only in sqlite there is no jsonl file to
+  persist to, and the engine answered `ok:false`, so the host threw
+  `Preflight compaction required but failed: session file not found` and the
+  turn failed with *"⚠️ This conversation is too long…"* while `assemble()`
+  was already enforcing the budget in memory. The engine now reports that
+  in-memory cutoff as a completed compaction (`compacted:true`, `tokensAfter`
+  just below the request window) for exactly that preflight shape; explicit
+  (non-preflight) `force` compactions keep their actionable failure, and the
+  `auto` decline path is unchanged.
+- **The reported cutoff never inflates past the caller's own count** — a
+  `tokensAfter` larger than `tokensBefore` would describe compaction as having
+  grown the history, so the reported cutoff is now
+  `min(tokensBefore, window × targetRatio)`.
+
 ## [6.19.0] - 2026-12-08
 
 ### Changed
