@@ -12,6 +12,36 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.19.0] - 2026-12-08
+
+### Changed
+
+- **Session resume injects one recap line by default** — `DEFAULT_SESSION_RESUME_CONFIG.injectMode`
+  is now `recap`, so cold starts and gateway reconnects inject a single
+  `[Session Recap] Last: … | Next: …` line instead of the full `[Session History]` block.
+  All four modes remain valid; explicit `sessionResume.injectMode: "full"` keeps the complete
+  `[Session History]` section. The recap fallback chain (`session_summary` → related concrete
+  memories) is unchanged, and no recap data means nothing is injected.
+  (`src/session-resume/types.ts`)
+
+### Fixed
+
+- **CLI bin entry valid and executable** — `npm publish` no longer warns
+  `"bin[claw-ctx]" script name dist/cli.js was invalid and removed`. The `bin` value drops the
+  `./` prefix (npm's path normalization was the warning source) and the build script ends with
+  `chmod +x dist/cli.js` (tsc does not preserve source file modes, so the built entry was `0644`).
+  `src/cli.ts` is tracked as `100755`. Verified by installing the packed tarball: the bin link is
+  executable and both `./node_modules/.bin/claw-ctx --help` and `npx --no-install claw-ctx --help`
+  exit 0. (`package.json`, `src/cli.ts`)
+
+### Tests
+
+- New: `tests/unit/session-resume-defaults.test.ts` — default `recap`, engine default path through
+  `bootstrap()`, explicit `full`, empty store injects nothing.
+- Adjusted: `tests/session-resume/bootstrap.test.ts`, `tests/unit/context/reset-continuity.test.ts` —
+  explicit `full` where the test pins the full-history behavior.
+- 142 files / 1619 passed / 5 skipped / 0 failed; `tsc --noEmit` clean.
+
 ## [6.18.0] - 2026-12-07
 
 ### Fixed
