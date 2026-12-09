@@ -27,6 +27,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createRequire } from "module";
 import { ConfidenceGate, type ConfidenceMode, type ConfidenceReport } from "./confidence_gate.js";
+import { loadDelegate, type CompactionDelegateResult, type ContextEngineSessionTarget } from "./host-contract.js";
 
 // Graceful claw-mem import — works locally (sibling dir) and in CI (npm package)
 const _require = createRequire(import.meta.url);
@@ -1129,7 +1130,10 @@ export class ClawContextEngine {
     );
   }
 
-  async compact(p: { sessionId: string; sessionKey?: string; sessionFile: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force" }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
+  // S2b B-2: sessionFile is a legacy locator only; host compaction call sites
+  // never send it at top level (measured E2: embedded-agent `const m={…}` and
+  // compact.queued payload both omit it — it only feeds the sessionTarget builder).
+  async compact(p: { sessionId: string; sessionKey?: string; sessionFile?: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force"; sessionTarget?: ContextEngineSessionTarget; agentId?: string }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
     if (p.abortSignal?.aborted) return { ok: false, compacted: false, reason: "aborted" };
     this._session(p.sessionId);
 
@@ -1138,6 +1142,131 @@ export class ClawContextEngine {
     const triggerReason = p.triggerReason ?? (p.force ? "force" : "explicit");
 
     const sessionFile = p.sessionFile;
+    // v6.20.0 storage-neutral compaction (design r2c2 §三). Both host compaction
+    // call sites — embedded-agent (recovery) and compact.queued (preflight, the
+    // v6.19.x defect path) — always pass a top-level sessionTarget and never a
+    // top-level sessionFile (measured E2); when a runtime session target is
+    // present, the runtime store is the source of truth and compaction is
+    // delegated instead of decided from the legacy jsonl locator.
+    // F1 key distribution: queued carries runtimeContext.forceReason and NO
+    // trigger; recovery is the reverse. Read both for audit, forceReason first.
+    const triggerSource =
+      (p.runtimeContext as { forceReason?: unknown } | undefined)?.forceReason ??
+      (p.runtimeContext as { trigger?: unknown } | undefined)?.trigger;
+    if (p.sessionTarget?.sessionId || p.sessionTarget?.storePath) {
+      const delegate = await loadDelegate();
+      const curT = p.currentTokenCount ?? 0;
+      const targetT = p.tokenBudget ?? curT;
+      if (!delegate) {
+        // §〇 probe-observability: loadDelegate() caches silently, so warn here
+        // once per attempt when delegation is unavailable for a target-backed session.
+        this.logger.warn(`[claw-ctx] compaction skipped: host delegate unavailable (sessionId=${p.sessionId}; probe found no delegateCompactionToRuntime export)`);
+        const reason = "compaction runtime unavailable";
+        this._recordCompactionSkipped({
+          sessionId: p.sessionId,
+          triggerReason,
+          reason,
+          estimatedTokens: curT,
+          targetTokens: targetT,
+        });
+        return { ok: false, compacted: false, reason };
+      }
+      // NOTE: runtimeContext 原引用透传，见 Vision r2 F2 — 勿改为 spread
+      // (host indexes its compaction recorder in WeakMap<runtimeContext, recorder>;
+      // a copy silently loses bookkeeping). Explicit fields below only exclude
+      // legacy p members (sessionFile/triggerReason/reserveFor*) — NOT a copy of runtimeContext.
+      let d: CompactionDelegateResult;
+      try {
+        d = await delegate({
+          sessionId: p.sessionId,
+          sessionKey: p.sessionKey,
+          agentId: p.agentId ?? p.sessionTarget?.agentId,
+          sessionTarget: p.sessionTarget,
+          tokenBudget: p.tokenBudget,
+          currentTokenCount: p.currentTokenCount,
+          force: p.force,
+          customInstructions: p.customInstructions,
+          abortSignal: p.abortSignal,
+          runtimeContext: p.runtimeContext,
+        });
+      } catch (e) {
+        this.logger.warn(`[claw-ctx] compaction delegate threw (sessionId=${p.sessionId}): ${e}`);
+        const reason = "runtime compaction error";
+        this._recordCompactionSkipped({
+          sessionId: p.sessionId,
+          triggerReason,
+          reason,
+          estimatedTokens: curT,
+          targetTokens: targetT,
+        });
+        return { ok: false, compacted: false, reason };
+      }
+      if (d.ok && d.compacted) {
+        // Q4/C1: no assemble() re-check (compact() has no messages, engine.ts:715);
+        // insufficiency = tokensAfter > budget, strict greater-than, host semantics.
+        const rtBudget = (p.runtimeContext as { tokenBudget?: unknown } | undefined)?.tokenBudget;
+        const budget = p.tokenBudget ?? (typeof rtBudget === "number" ? rtBudget : undefined);
+        const ta = d.result?.tokensAfter;
+        let insufficient = false;
+        if (typeof ta !== "number") {
+          // F5: missing tokensAfter — do NOT guess; log both budgets; no downgrade flag.
+          this.logger.warn(`[claw-ctx] delegate result missing tokensAfter (sessionId=${p.sessionId}; p.tokenBudget=${String(p.tokenBudget)}; runtimeContext.tokenBudget=${String(rtBudget)}); insufficiency not judged`);
+        } else if (typeof budget === "number") {
+          insufficient = ta > budget;
+        } else {
+          this.logger.warn(`[claw-ctx] no numeric budget for insufficiency check (sessionId=${p.sessionId}; p.tokenBudget=${String(p.tokenBudget)}; runtimeContext.tokenBudget=${String(rtBudget)})`);
+        }
+        let result = d.result;
+        if (insufficient) {
+          // F5: record both budget figures on the downgrade decision.
+          this.logger.warn(`[claw-ctx] compaction insufficient after runtime delegate (sessionId=${p.sessionId}; tokensAfter=${ta} > budget=${budget}; p.tokenBudget=${String(p.tokenBudget)}; runtimeContext.tokenBudget=${String(rtBudget)})`);
+          const base = result ?? { tokensBefore: curT };
+          const prev = base.details && typeof base.details === "object"
+            ? (base.details as Record<string, unknown>)
+            : {};
+          result = { ...base, details: { ...prev, compactionInsufficient: true } };
+        }
+        // Peter ruling (a) / design §三.2 B2: a persisted delegate result is
+        // reported verbatim — compacted stays true even when insufficient.
+        // Q3: new audit source "runtime_delegate"; persisted:true is the truth bit.
+        optimizerObserver.emitCompactionCompleted({
+          sessionId: p.sessionId,
+          triggerReason,
+          tokensBefore: d.result?.tokensBefore ?? curT,
+          // S2b B-1 red line: tokensAfter is REAL or ABSENT — never guessed from
+          // tokensBefore/curT (that was the exact shape of the retired v6.19.2 lie).
+          ...(typeof ta === "number" ? { tokensAfter: ta } : {}),
+          removedMessages: 0,
+          keptMessages: 0,
+          durationMs: 0,
+          persisted: true,
+          source: "runtime_delegate",
+          effectiveBudget: typeof budget === "number" ? budget : undefined,
+          triggerSource: typeof triggerSource === "string" ? triggerSource : undefined,
+        });
+        return { ok: true, compacted: true, reason: d.reason, result };
+      }
+      if (d.ok) {
+        const reason = d.reason ?? "no compaction needed";
+        this._recordCompactionSkipped({
+          sessionId: p.sessionId,
+          triggerReason,
+          reason,
+          estimatedTokens: curT,
+          targetTokens: targetT,
+        });
+        return { ok: true, compacted: false, reason, result: d.result };
+      }
+      const reason = `runtime compaction failed: ${d.reason ?? "unknown"}`;
+      this._recordCompactionSkipped({
+        sessionId: p.sessionId,
+        triggerReason,
+        reason,
+        estimatedTokens: curT,
+        targetTokens: targetT,
+      });
+      return { ok: false, compacted: false, reason };
+    }
     if (!sessionFile || !fs.existsSync(sessionFile)) {
       const cur = p.currentTokenCount ?? 50000;
       const baseThreshold = this.config.compactThreshold ?? 100000;
@@ -1166,7 +1295,11 @@ export class ClawContextEngine {
         });
         return { ok: true, compacted: false, reason, result: { tokensBefore: cur, tokensAfter: cur } };
       }
-      const reason = "cannot persist compaction without session file; assemble() enforces budget in-memory";
+      // v6.20.0: the v6.19.2 stop-loss branch (force + preflight_required answered
+      // as a completed, non-persisted compaction) is retired here — runtime-store
+      // sessions are delegated above; reaching this point means there is neither
+      // a session target nor a live jsonl, which stays an honest failure.
+      const reason = "cannot persist compaction: no session target and no session file";
       this._recordCompactionSkipped({
         sessionId: p.sessionId,
         triggerReason,

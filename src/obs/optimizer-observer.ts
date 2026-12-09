@@ -18,12 +18,30 @@ export interface CompactionCompletedEventData {
   sessionId: string;
   triggerReason: "explicit" | "auto" | "force";
   tokensBefore: number;
-  tokensAfter: number;
+  /**
+   * S2b B-1: optional since v6.20.0 — when the delegate omits it, the key is
+   * ABSENT from the event. Consumers must treat missing as "unknown"; it must
+   * never be filled from tokensBefore (that substitution was the v6.19.2 lie).
+   */
+  tokensAfter?: number;
   removedMessages: number;
   keptMessages: number;
   durationMs: number;
   digestRounds?: number;
   digestTokens?: number;
+  /** false when the compaction was answered in-memory only (e.g. sqlite-only session). */
+  persisted?: boolean;
+  /** where the in-memory decision came from (e.g. "sqlite_only"). */
+  source?: string;
+  /** the effective in-memory budget the decision was made against. */
+  effectiveBudget?: number;
+  /**
+   * v6.20.0 F1: host trigger attribution, runtimeContext.forceReason ?? trigger.
+   * S2b B-3 value domain (host-measured, not free text): queued path yields
+   * "preflight_required" | "manual" | undefined; the recovery path yields its
+   * runtimeContext.trigger value ("budget" | "overflow" | …) instead.
+   */
+  triggerSource?: string;
 }
 
 export interface CompactionSkippedEventData {
