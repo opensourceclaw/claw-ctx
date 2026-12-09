@@ -434,3 +434,11 @@ export { ContextEfficiencyMetrics, contextEfficiencyMetrics } from "./efficiency
 export type { EfficiencyMetric, WasteMetric, EfficiencyReport } from "./efficiency/index.js";
 
 export default plugin;
+
+// v6.20.0 S3: host-contract diagnostic surface — the delegate probe is exported as a
+// diagnostic entry (acceptance + ops triage for "host has no delegate"),
+// NOT as a business API. No host-storage-backend symbol is re-exported.
+export { loadDelegate } from "./host-contract.js";
+export type {
+  ContextEngineSessionTarget, CompactionDelegateParams, CompactionDelegateResult,
+} from "./host-contract.js";
