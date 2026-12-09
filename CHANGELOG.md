@@ -12,6 +12,61 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.20.0] - 2026-12-10
+
+### Changed
+
+- **Compaction is storage-neutral: it delegates to the host runtime when a
+  session target is present** — `compact()` now branches on the top-level
+  `sessionTarget` parameter instead of requiring a session jsonl file. When the
+  host supplies a target (both compaction call sites do), the engine calls the
+  runtime's `delegateCompactionToRuntime` and reports what actually happened.
+  `runtimeContext` is passed **by reference** — the host keeps its compaction
+  bookkeeping in a `WeakMap` keyed on that object, so a copy would silently
+  lose it. Callers with a session file and no target keep the previous path,
+  unchanged.
+
+- **Failure modes are reported, not disguised** — delegate unavailable →
+  `ok:false` / `compaction runtime unavailable`; delegate throws → `ok:false` /
+  `runtime compaction error` with the exception contained inside `compact()`;
+  delegate returns `ok:true, compacted:false` → reported as-is. A persisted
+  compaction that still leaves the request over budget keeps `compacted:true`
+  and sets `details.compactionInsufficient`; the engine does not flip a real
+  compaction into a skip.
+
+- **`tokensAfter` is never fabricated** — when the runtime omits it, the field
+  is absent from the audit event rather than being filled with `tokensBefore`.
+  Delegated events carry `source: "runtime_delegate"`, `persisted: true`, and an
+  optional `triggerSource` from `runtimeContext.forceReason` or
+  `runtimeContext.trigger`.
+
+- **`compact()` accepts a session without a file** — `sessionFile` is optional
+  on the entry point, matching the measured host payload. Internal helpers that
+  operate on a file keep it required.
+
+### Removed
+
+- **The unreleased v6.19.2 stop-loss branch** — it answered host preflight
+  compaction with `ok:true, compacted:true, tokensAfter === tokensBefore`
+  having persisted nothing. Delegation replaces it. No released version carried
+  that branch; v6.19.0 is the last published tag and the stop-loss work lived
+  only in local commits.
+
+### Compatibility
+
+- The delegate is probed through a **dynamic** import of
+  `openclaw/plugin-sdk/core`; a top-level static import would break plugin load
+  on hosts that predate that subpath. Missing module, missing export, and
+  non-function export all collapse to "delegation unavailable", and the probe
+  never throws.
+- `tokensAfter` may now be absent on delegated events. Treat absence as
+  unknown; do not substitute `tokensBefore`.
+- The file-based branch's unchanged behaviour is established at the contract
+  level by a stubbed unit test, not observed at runtime: on the current host
+  both call sites always send a session target, so that branch is not reached
+  in production here. This release makes no claim that jsonl compatibility has
+  been exercised end to end.
+
 ## [6.19.2] - 2026-12-08
 
 ### Fixed
