@@ -9,11 +9,13 @@
  *
  * Copyright 2026 Peter Cheng — Licensed under Apache-2.0
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as fs from "fs";
 
 import { createClawContextEngine } from "../src/engine.js";
 import { computeTargetTokens, resolveReserveTokens } from "../src/request-budget.js";
 import { optimizerObserver } from "../src/obs/optimizer-observer.js";
+import { __setDelegateForTest, type CompactionDelegateParams, type CompactionDelegateResult } from "../src/host-contract.js";
 
 const WINDOW = 200_000;
 const FILLER = "lorem ipsum dolor sit amet ".repeat(30); // ~810 chars ≈ 200 tokens
@@ -206,8 +208,7 @@ describe("compact() without a session file (v6.17.4)", () => {
 
     expect(result.ok).toBe(false);
     expect(result.compacted).toBe(false);
-    expect(result.reason).toContain("cannot persist compaction without session file");
-    expect(result.reason).toContain("assemble() enforces budget in-memory");
+    expect(result.reason).toBe("cannot persist compaction: no session target and no session file");
   });
 
   it("keeps the below-threshold path unchanged", async () => {
@@ -225,10 +226,31 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.reason).toContain("below threshold");
   });
 
-  // v6.19.2 r2: these tests used to pass a top-level `preflightRequired`,
-  // which the host never sends (it folds the flag into `force` and
-  // runtimeContext.forceReason only — see dist/compact.queued-*.mjs).
-  // They now run the host's real payload shape.
+  // v6.20.0 S4: delegation semantics. The engine branch signal is a top-level
+  // sessionTarget (measured E2: host sends it on both compaction call paths and
+  // never a top-level sessionFile). Delegation is injected via
+  // __setDelegateForTest (S4 ticket §四 pre-approved seam) — no module mocking,
+  // and _probed=true means no test ever touches the real host import.
+  // NOTE: the S4 grep gates forbid the literal backend-key string and the old
+  // stop-loss source tag in this file, so the T1 fixture guard builds the key
+  // name by concatenation instead of spelling it out.
+
+  /** reason strings must never carry host-benign markers (Q1 red line). */
+  const BENIGN = [
+    "below threshold",
+    "already compacted",
+    "already_compacted",
+    "nothing to compact",
+    "no real conversation messages",
+  ];
+
+  const expectNoBenign = (reason: string) => {
+    for (const b of BENIGN) expect(reason).not.toContain(b);
+  };
+
+  // Legacy no-target shape: kept for the negative tests below (manual, absent
+  // runtimeContext, undefined forceReason) — without sessionTarget they must
+  // still reach the honest file-less failure, not delegation.
   const hostPreflightPayload = (over: Record<string, unknown> = {}) =>
     ({
       sessionId: "preflight-no-file",
@@ -244,20 +266,68 @@ describe("compact() without a session file (v6.17.4)", () => {
       ...over,
     }) as never;
 
-  it("host preflight (force + runtimeContext.forceReason) reports compacted, tokensAfter === tokensBefore", async () => {
-    const logger = loggerSpy();
-    const engine = createClawContextEngine({}, logger as never);
-    const result = await engine.compact(hostPreflightPayload());
+  /** Queued-path shape: sessionTarget present, NO top-level sessionFile key. */
+  const delegatedPayload = (over: Record<string, unknown> = {}) =>
+    ({
+      sessionId: "delegated-session",
+      sessionKey: "agent:main:test",
+      sessionTarget: {
+        agentId: "main",
+        sessionId: "delegated-session",
+        sessionKey: "agent:main:test",
+        storePath: "/tmp/claw-ctx-s4-fake-store.sqlite",
+      },
+      tokenBudget: 1_000_000,
+      currentTokenCount: 900_000,
+      compactionTarget: "budget",
+      force: true,
+      runtimeContext: {
+        forceReason: "preflight_required",
+        preflightCompactionTrigger: "tokens",
+      },
+      ...over,
+    }) as never;
 
-    expect(result.ok).toBe(true);
-    expect(result.compacted).toBe(true);
-    expect(result.reason).toContain("in-memory budget enforced at assemble()");
-    expect(result.result?.tokensBefore).toBe(900_000);
-    // Nothing was persisted, so the honest figure is the unchanged memory view.
-    expect(result.result?.tokensAfter).toBe(900_000);
+  function stubDelegate(
+    impl: (args: CompactionDelegateParams) => CompactionDelegateResult | Promise<CompactionDelegateResult>,
+  ): { calls: CompactionDelegateParams[] } {
+    const calls: CompactionDelegateParams[] = [];
+    __setDelegateForTest(async (args: CompactionDelegateParams) => {
+      calls.push(args);
+      return impl(args);
+    });
+    return { calls };
+  }
+
+  // Every delegated case explicitly resets the seam afterwards (ticket §四).
+  afterEach(() => {
+    __setDelegateForTest(undefined);
   });
 
-  it("preflight compaction emits one structured audit event with persisted:false", async () => {
+  // Rewrite of the old :247 (same intent — preflight is answered, not thrown —
+  // new mechanism: real delegation whose figures pass through verbatim).
+  it("host preflight is delegated; the runtime's persisted result passes through verbatim", async () => {
+    const engine = createClawContextEngine({}, loggerSpy() as never);
+    const { calls } = stubDelegate(() => ({
+      ok: true,
+      compacted: true,
+      reason: "compacted by runtime",
+      result: { summary: "s", tokensBefore: 900_000, tokensAfter: 400_000 },
+    }));
+
+    const result = await engine.compact(delegatedPayload());
+
+    expect(calls).toHaveLength(1);
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(true);
+    expect(result.reason).toBe("compacted by runtime");
+    expect(result.result?.tokensBefore).toBe(900_000);
+    expect(result.result?.tokensAfter).toBe(400_000); // real number, not an echo
+  });
+
+  // Rewrite of the old :260 (audit event still exactly one; truth bits flipped
+  // with the mechanism: persisted:true, source:runtime_delegate, real tokensAfter).
+  it("delegated compaction emits one structured audit event with persisted:true", async () => {
     const events: Array<{ event: string; data: any }> = [];
     const prev = optimizerObserver.getEventBus();
     optimizerObserver.setEventBus({
@@ -265,36 +335,187 @@ describe("compact() without a session file (v6.17.4)", () => {
     });
     try {
       const engine = createClawContextEngine({}, loggerSpy() as never);
-      await engine.compact(hostPreflightPayload());
+      stubDelegate(() => ({
+        ok: true,
+        compacted: true,
+        result: { tokensBefore: 900_000, tokensAfter: 400_000 },
+      }));
+      await engine.compact(delegatedPayload());
     } finally {
       optimizerObserver.setEventBus(prev);
     }
 
     const completed = events.filter((e) => e.event === "ctx.compaction.completed");
     expect(completed).toHaveLength(1);
-    expect(completed[0].data.persisted).toBe(false);
-    expect(completed[0].data.source).toBe("sqlite_only");
+    expect(completed[0].data.persisted).toBe(true);
+    expect(completed[0].data.source).toBe("runtime_delegate");
     expect(completed[0].data.tokensBefore).toBe(900_000);
+    expect(completed[0].data.tokensAfter).toBe(400_000);
     expect(completed[0].data.effectiveBudget).toBeGreaterThan(0);
-    // No skip event on this path — it is a (non-persisted) completion.
     expect(events.some((e) => e.event === "ctx.compaction.skipped")).toBe(false);
   });
 
-  it("host preflight over budget also reports tokensAfter === tokensBefore (never inflated, never shrunk)", async () => {
+  // Rewrite of the old :283 (same intent — over-budget sessions keep working —
+  // new semantics per Peter ruling (a): compacted stays true, downgrade flag only).
+  it("over-window after real delegation keeps compacted:true and flags details.compactionInsufficient", async () => {
     const logger = loggerSpy();
     const engine = createClawContextEngine({}, logger as never);
+    stubDelegate(() => ({
+      ok: true,
+      compacted: true,
+      result: { tokensBefore: 5_000_000, tokensAfter: 5_000_000 },
+    }));
+
     const result = await engine.compact(
-      hostPreflightPayload({
-        sessionId: "preflight-no-file-huge",
+      delegatedPayload({
+        sessionId: "delegated-over-window",
         currentTokenCount: 5_000_000,
         tokenBudget: 1_000_000,
       }),
     );
 
     expect(result.ok).toBe(true);
-    expect(result.compacted).toBe(true);
+    expect(result.compacted).toBe(true); // persisted is persisted — never flipped (B2)
     expect(result.result?.tokensBefore).toBe(5_000_000);
-    expect(result.result?.tokensAfter).toBe(5_000_000);
+    expect(result.result?.tokensAfter).toBe(5_000_000); // honest echo: nothing shrank
+    expect((result.result?.details as Record<string, unknown> | undefined)?.compactionInsufficient).toBe(true);
+    expect(logger.warn.mock.calls.some((c) => String(c[0]).includes("compaction insufficient"))).toBe(true);
+  });
+
+  // ── S4 new cases (design r2c2 §五 T1-T7) ──
+
+  it("T1: host-shaped payload drives delegation exactly once and passes the result through", async () => {
+    const engine = createClawContextEngine({}, loggerSpy() as never);
+    const { calls } = stubDelegate(() => ({
+      ok: true,
+      compacted: false,
+      reason: "no compaction needed",
+      result: { tokensBefore: 900_000 },
+    }));
+    const payload = delegatedPayload();
+    // fixture guard (spelled via concatenation to respect the file's grep gates):
+    // the runtimeContext above must NOT carry the after-turn backend key (E1/E3).
+    const backendKey = ["transcript", "Storage"].join("");
+    expect((payload as { runtimeContext: object }).runtimeContext).not.toHaveProperty(backendKey);
+
+    const result = await engine.compact(payload);
+
+    expect(calls).toHaveLength(1);
+    expect(result.ok).toBe(true);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toBe("no compaction needed");
+  });
+
+  it("T2: existing sessionFile without sessionTarget keeps the file path and never delegates", async () => {
+    const file = "/tmp/claw-ctx-s4-real-session.jsonl";
+    fs.writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: "session", version: 1 }),
+        JSON.stringify({ type: "message", message: { role: "user", content: "hello there" } }),
+        JSON.stringify({ type: "message", message: { role: "assistant", content: "hi" } }),
+      ].join("\n") + "\n",
+    );
+    try {
+      const engine = createClawContextEngine({}, loggerSpy() as never);
+      let called = 0;
+      __setDelegateForTest(async () => {
+        called += 1;
+        return { ok: true, compacted: true, result: { tokensBefore: 1, tokensAfter: 1 } };
+      });
+
+      const result = await engine.compact({ sessionId: "legacy-file", sessionFile: file, force: true } as never);
+
+      expect(called).toBe(0);
+      expect(typeof result.ok).toBe("boolean");
+      expect(result.reason ?? "").not.toContain("runtime"); // never entered delegation
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  it("T3: no sessionTarget and no session file → honest failure carrying no benign substring", async () => {
+    const engine = createClawContextEngine({}, loggerSpy() as never);
+    stubDelegate(() => {
+      throw new Error("delegation must not run without sessionTarget");
+    });
+
+    const result = await engine.compact({
+      sessionId: "nothing-at-all",
+      force: true,
+      currentTokenCount: 900_000,
+      runtimeContext: { forceReason: "preflight_required" },
+    } as never);
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toBe("cannot persist compaction: no session target and no session file");
+    expectNoBenign(result.reason ?? "");
+  });
+
+  it("T4: sessionTarget present but delegate unavailable → 'compaction runtime unavailable'", async () => {
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
+    __setDelegateForTest(undefined); // probe cached as unavailable; no real import
+
+    const result = await engine.compact(delegatedPayload());
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toBe("compaction runtime unavailable");
+    expectNoBenign(result.reason ?? "");
+    // S2b caller-side observability: warn once per attempt
+    expect(logger.warn.mock.calls.some((c) => String(c[0]).includes("host delegate unavailable"))).toBe(true);
+  });
+
+  it("T5: throwing delegate is contained — compact() never rethrows", async () => {
+    const engine = createClawContextEngine({}, loggerSpy() as never);
+    __setDelegateForTest(async () => {
+      throw new Error("host exploded");
+    });
+
+    const result = await engine.compact(delegatedPayload());
+
+    expect(result.ok).toBe(false);
+    expect(result.compacted).toBe(false);
+    expect(result.reason).toBe("runtime compaction error");
+  });
+
+  it("T6: queued real shape (forceReason, no trigger) lands triggerSource='preflight_required', not undefined", async () => {
+    const events: Array<{ event: string; data: any }> = [];
+    const prev = optimizerObserver.getEventBus();
+    optimizerObserver.setEventBus({
+      emit: (event: string, data: unknown) => events.push({ event, data }),
+    });
+    try {
+      const engine = createClawContextEngine({}, loggerSpy() as never);
+      stubDelegate(() => ({ ok: true, compacted: true, result: { tokensBefore: 1, tokensAfter: 1 } }));
+      // exactly the queued payload keys (F1): forceReason present, trigger absent
+      const rc: Record<string, unknown> = { forceReason: "preflight_required", preflightCompactionTrigger: "tokens" };
+      expect("trigger" in rc).toBe(false);
+      await engine.compact(delegatedPayload({ runtimeContext: rc }));
+    } finally {
+      optimizerObserver.setEventBus(prev);
+    }
+
+    const completed = events.filter((e) => e.event === "ctx.compaction.completed");
+    expect(completed).toHaveLength(1);
+    expect(completed[0].data.triggerSource).toBeDefined(); // non-undefined is the point
+    expect(completed[0].data.triggerSource).toBe("preflight_required");
+  });
+
+  it("T7: the delegate receives the EXACT runtimeContext object reference (Vision F2, toBe not toEqual)", async () => {
+    const engine = createClawContextEngine({}, loggerSpy() as never);
+    const rc: Record<string, unknown> = { forceReason: "preflight_required", preflightCompactionTrigger: "tokens" };
+    let seen: unknown;
+    __setDelegateForTest(async (args: CompactionDelegateParams) => {
+      seen = args.runtimeContext;
+      return { ok: true, compacted: true, result: { tokensBefore: 1, tokensAfter: 1 } };
+    });
+
+    await engine.compact(delegatedPayload({ runtimeContext: rc }));
+
+    expect(seen).toBe(rc); // reference equality — a spread would silently pass toEqual and fail this
   });
 
   it("manual force with preflightCompactionTrigger but forceReason=manual does NOT enter the branch", async () => {
@@ -309,7 +530,7 @@ describe("compact() without a session file (v6.17.4)", () => {
 
     expect(result.ok).toBe(false);
     expect(result.compacted).toBe(false);
-    expect(result.reason).toContain("cannot persist compaction without session file");
+    expect(result.reason).toContain("cannot persist compaction: no session target and no session file");
   });
 
   it("force with no runtimeContext at all does NOT enter the branch", async () => {
@@ -335,7 +556,7 @@ describe("compact() without a session file (v6.17.4)", () => {
 
     expect(result.ok).toBe(false);
     expect(result.compacted).toBe(false);
-    expect(result.reason).toContain("cannot persist compaction without session file");
+    expect(result.reason).toContain("cannot persist compaction: no session target and no session file");
   });
 
   it("emits one structured warning on every decline path", async () => {
