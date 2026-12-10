@@ -307,7 +307,8 @@ describe("compact() without a session file (v6.17.4)", () => {
   // Rewrite of the old :247 (same intent — preflight is answered, not thrown —
   // new mechanism: real delegation whose figures pass through verbatim).
   it("host preflight is delegated; the runtime's persisted result passes through verbatim", async () => {
-    const engine = createClawContextEngine({}, loggerSpy() as never);
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
     const { calls } = stubDelegate(() => ({
       ok: true,
       compacted: true,
@@ -323,6 +324,25 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.reason).toBe("compacted by runtime");
     expect(result.result?.tokensBefore).toBe(900_000);
     expect(result.result?.tokensAfter).toBe(400_000); // real number, not an echo
+
+    // A1 (v6.20.1): success leaves ONE greppable positive line, tagged runtime_delegate.
+    const infos = logger.info.mock.calls.map((c) => String(c[0]));
+    const delegatedLines = infos.filter((l) => l.includes("compact delegated:"));
+    expect(delegatedLines).toHaveLength(1);
+    expect(delegatedLines[0]).toContain("source=runtime_delegate");
+    expect(delegatedLines[0]).toContain("tokensAfter=400000"); // A2: the real number itself
+
+    // A3: missing tokensAfter MUST log as absent — never substituted with curT/tokensBefore.
+    const logger2 = loggerSpy();
+    const engine2 = createClawContextEngine({}, logger2 as never);
+    stubDelegate(() => ({ ok: true, compacted: true, result: { tokensBefore: 900_000 } }));
+    await engine2.compact(delegatedPayload({ sessionId: "delegated-absent-ta" }));
+    const line2 = logger2.info.mock.calls
+      .map((c) => String(c[0]))
+      .find((l) => l.includes("compact delegated:"));
+    expect(line2).toBeDefined();
+    expect(line2).toContain("tokensAfter=absent");
+    expect(line2).not.toContain("tokensAfter=900000"); // the exact v6.19.2 lie shape, banned in logs too
   });
 
   // Rewrite of the old :260 (audit event still exactly one; truth bits flipped
@@ -385,7 +405,8 @@ describe("compact() without a session file (v6.17.4)", () => {
   // ── S4 new cases (design r2c2 §五 T1-T7) ──
 
   it("T1: host-shaped payload drives delegation exactly once and passes the result through", async () => {
-    const engine = createClawContextEngine({}, loggerSpy() as never);
+    const logger = loggerSpy();
+    const engine = createClawContextEngine({}, logger as never);
     const { calls } = stubDelegate(() => ({
       ok: true,
       compacted: false,
@@ -404,6 +425,13 @@ describe("compact() without a session file (v6.17.4)", () => {
     expect(result.ok).toBe(true);
     expect(result.compacted).toBe(false);
     expect(result.reason).toBe("no compaction needed");
+
+    // A4 (v6.20.1, ticket's top pick): ok&&!compacted must NOT print the
+    // delegated-success line — a no-op reported as compaction would hand back
+    // the very dishonesty this release removed.
+    expect(
+      logger.info.mock.calls.map((c) => String(c[0])).some((l) => l.includes("compact delegated:")),
+    ).toBe(false);
   });
 
   it("T2: existing sessionFile without sessionTarget keeps the file path and never delegates", async () => {
