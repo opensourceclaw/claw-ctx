@@ -1244,6 +1244,14 @@ export class ClawContextEngine {
           effectiveBudget: typeof budget === "number" ? budget : undefined,
           triggerSource: typeof triggerSource === "string" ? triggerSource : undefined,
         });
+        // v6.20.1: positive-path observability. Success used to be silent, turning
+        // every verification into archaeology-by-absence-of-failures. The single
+        // INFO template below is the one grep anchor proving a delegation really
+        // happened. tokensAfter/budget are REAL or absent/unknown — never
+        // substituted (S2b B-1 red line applies to logs too).
+        this.logger.info(
+          `[claw-ctx] compact delegated: sessionId=${p.sessionId} tokensBefore=${String(d.result?.tokensBefore ?? curT)} tokensAfter=${typeof ta === "number" ? String(ta) : "absent"} budget=${typeof budget === "number" ? String(budget) : "unknown"} insufficient=${String(insufficient)} triggerReason=${triggerReason} triggerSource=${typeof triggerSource === "string" ? triggerSource : "none"} source=runtime_delegate`,
+        );
         return { ok: true, compacted: true, reason: d.reason, result };
       }
       if (d.ok) {

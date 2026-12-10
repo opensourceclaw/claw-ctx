@@ -12,6 +12,29 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.20.1] - 2026-12-10
+
+### Added
+
+- **Delegated compaction announces itself on the success path** — v6.20.0 gave
+  `compact()` a delegation branch but left its success silent: the path emitted
+  an in-process audit event and logged nothing, so confirming that a delegation
+  really happened required enumerating every failure exit and reasoning from the
+  absence of log lines. One INFO line now reports the outcome —
+  `tokensBefore`, the real `tokensAfter` (or the literal `absent`), the effective
+  `budget` (or `unknown`), the insufficiency flag, and the trigger attribution.
+  `tokensAfter` is never substituted from `tokensBefore`: that substitution is
+  the shape of the retired v6.19.2 defect, and a log line is not exempt from it.
+  No behaviour, return value, or audit payload changes.
+
+### Tests
+
+- 143 files / 1637 passed / 5 skipped / 0 failed; `tsc --noEmit` clean.
+- `tests/assemble-budget-trim.test.ts` gains four assertions on existing cases
+  (no new cases): one line per successful delegation, real `tokensAfter` reported,
+  `absent` instead of a substitute when the runtime omits it, and no line at all
+  when the delegate reports `ok: true, compacted: false`.
+
 ## [6.20.0] - 2026-12-10
 
 ### Changed
