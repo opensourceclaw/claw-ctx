@@ -50,6 +50,10 @@ export class SessionResumeManager {
   private _config: SessionResumeConfig;
   private _history: HistoryLoadResult | null = null;
   private _recap: RecapLoadResult | null = null;
+  // v6.20.2 (recap-once): one-shot consumption flag, mirroring the checkpoint
+  // path's consumeRecovery() semantics. The recap describes the PREVIOUS
+  // session; re-showing it on every turn was Peter's reported defect.
+  private _recapEmitted = false;
   private _generator: SummaryGenerator;
 
   constructor(manager: MemoryManager, config?: Partial<SessionResumeConfig>) {
@@ -68,6 +72,9 @@ export class SessionResumeManager {
       if (this._config.injectMode === "recap") {
         const recapLoader = new RecapLoader(this._manager);
         this._recap = await recapLoader.load(sessionId);
+        // v6.20.2: a fresh load re-arms exactly one injection (covers manager
+        // reuse across sessionIds, where reset() is not explicitly called).
+        this._recapEmitted = false;
         return {
           historyLoaded: this._recap?.recap !== null,
           sessionCount: this._recap?.recap ? 1 : 0,
@@ -100,6 +107,8 @@ export class SessionResumeManager {
     // v6.17.3: Single-line section — no prose wrapper, no newlines.
     if (this._config.injectMode === "recap") {
       if (!this._recap || !this._recap.formatted) return null;
+      if (this._recapEmitted) return null; // v6.20.2 one-shot: injected once per lifecycle
+      this._recapEmitted = true;
       return `[Session Recap] ${this._recap.formatted}`;
     }
 
@@ -171,6 +180,7 @@ export class SessionResumeManager {
   reset(): void {
     this._history = null;
     this._recap = null;
+    this._recapEmitted = false; // v6.20.2: re-arm on explicit reset
   }
 
   /**
