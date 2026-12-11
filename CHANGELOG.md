@@ -12,6 +12,38 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.20.2] - 2026-12-12
+
+### Fixed
+
+- **The session recap is injected once per session, not on every turn** —
+  `SessionResumeManager.assemble()` returned the recap block unconditionally, so
+  a session that loaded one recap re-sent it on every `assemble()` call. The
+  checkpoint path beside it had always consumed its recovery context exactly once
+  (`consumeRecovery()` plus a "recovery context consumed" log); the recap path
+  never got the equivalent. Three earlier changes touched this area — v5.11.3
+  fixed the same double-injection for checkpoint/recovery, v6.17.3 fixed the
+  recap *format*, v6.19.0 made recap the *default* — but none addressed how many
+  times it is injected.
+
+  `bootstrap.ts` now carries a `_recapEmitted` flag, cleared after the recap is
+  loaded and again in `reset()`, so a new session lifecycle re-arms exactly one
+  injection. `engine.ts` is unchanged.
+
+  This stayed hidden because `tests/engine-recap-injection.test.ts` pins the
+  single-line contract and calls `assemble()` exactly once, so it could not
+  observe repetition. The new suite exercises the second call.
+
+### Tests
+
+- 144 files / 1642 passed / 5 skipped / 0 failed (twice, single worker);
+  `tsc --noEmit` clean.
+- `tests/session-resume/recap-once.test.ts` (new): the second `assemble()` in a
+  session must not re-inject; `bootstrap()` and `reset()` each re-arm exactly one
+  injection; `full` / `disabled` modes behave unchanged.
+- `tests/engine-recap-injection.test.ts`: unchanged, still 2/2 — the pre-existing
+  single-line contract holds.
+
 ## [6.20.1] - 2026-12-10
 
 ### Added
