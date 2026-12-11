@@ -1,6 +1,6 @@
 {
   "id": "claw-ctx",
-  "version": "6.20.1",
+  "version": "6.21.0",
   "kind": "context-engine",
   "name": "Claw Context Engine",
   "description": "Standalone Context Engine with claw-mem integration for OpenClaw",
@@ -66,6 +66,17 @@
         "type": "number",
         "description": "Byte cap for .claw-ctx/folds before oldest-first GC (default: 268435456 = 256 MB)",
         "default": 268435456
+      },
+      "memoryExcludeTags": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "Tags dropped from generic memory recall; the session-resume recap path is unaffected (default: [\"session_summary\"])",
+        "default": ["session_summary"]
+      },
+      "memoryMaxItemChars": {
+        "type": "number",
+        "description": "Per-item character cap for injected memory recall (default: 0 = uncapped; a nonzero value truncates long recall items)",
+        "default": 0
       }
     }
   },

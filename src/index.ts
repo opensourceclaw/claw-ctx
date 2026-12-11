@@ -246,7 +246,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     } else {
       api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
     }
-    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown> } = {
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
@@ -257,6 +257,11 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
         ? pluginConfig.stageTrigger as Record<string, unknown> : undefined,
       continuationGuard: pluginConfig.continuationGuard && typeof pluginConfig.continuationGuard === "object"
         ? pluginConfig.continuationGuard as Record<string, unknown> : undefined,
+      // v6.21.0: generic memory recall hygiene (absent ⇒ engine defaults)
+      memoryExcludeTags: Array.isArray(pluginConfig.memoryExcludeTags)
+        ? (pluginConfig.memoryExcludeTags as unknown[]).filter((t): t is string => typeof t === "string") : undefined,
+      memoryMaxItemChars: typeof pluginConfig.memoryMaxItemChars === "number"
+        ? (pluginConfig.memoryMaxItemChars as number) : undefined,
     };
 
     const instanceId = `ctx-${Math.random().toString(36).slice(2, 8)}`;
