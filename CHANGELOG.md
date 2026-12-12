@@ -12,6 +12,38 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.20.3] - 2026-12-12
+
+### Fixed
+
+- **The session recap is once per session, not once per bootstrap** — v6.20.2
+  re-armed its one-shot flag inside `bootstrap()`, but the host calls
+  `engine.bootstrap()` on every turn (measured: 12 `Loaded N previous
+  session(s)` lines from the single `engine.ts:648` call site in one gateway
+  day, three 6 seconds apart), so the flag re-armed every turn and the
+  `[Session Recap]` line still repeated, always with the previous turn's own
+  summary. `SessionResumeManager` now keeps a process-level `_recapShown` map
+  keyed by `sessionId` — bounded LRU, cap 512, eviction fails open — that
+  neither `bootstrap()` nor `reset()` clears. The v6.20.2 `_recapEmitted` flag
+  remains as the inner same-lifecycle gate. The recap is still loaded fresh on
+  every bootstrap; only its injection is suppressed.
+
+  Cross-session continuity remains out of scope: `storeOnEveryTurn` writes a
+  fresh summary every turn, so a new `sessionId` has no earlier record to load.
+  Storage-side bounding is handed to a 6.21.x design ticket.
+
+### Tests
+
+- `tests/session-resume/recap-shown-map.test.ts` (new, 5 cases): three-turn
+  host sequence injects on turn one only (5/5 red on the v6.20.2 tree),
+  freshness side-channel, reset survival, dual-session isolation, and the
+  LRU cap / fail-open eviction.
+- `tests/session-resume/recap-once.test.ts` S-4/S-4b rewritten under the
+  2026-12-12 F-6 adjudication; verified bidirectionally (green on the fix
+  tree, exactly those two red when `bootstrap.ts` is reverted to v6.20.2).
+- 145 files / 1647 passed / 5 skipped / 0 failed (`--maxWorkers=1`, twice,
+  identical); `tsc --noEmit` clean.
+
 ## [6.20.2] - 2026-12-12
 
 ### Fixed
