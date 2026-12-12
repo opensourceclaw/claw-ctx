@@ -45,6 +45,9 @@ interface MemoryManager {
   sessionGetUnclosed?(params?: Record<string, never>): Promise<{ sessions: unknown[] }>;
 }
 
+/** v6.20.3: LRU bound for the per-session recap-shown map (Vision §二.2, cap fixed at 512). */
+const RECAP_SHOWN_LRU_CAP = 512;
+
 export class SessionResumeManager {
   private _manager: MemoryManager;
   private _config: SessionResumeConfig;
@@ -54,6 +57,22 @@ export class SessionResumeManager {
   // path's consumeRecovery() semantics. The recap describes the PREVIOUS
   // session; re-showing it on every turn was Peter's reported defect.
   private _recapEmitted = false;
+  // v6.20.3 (recap-shown-map): the host calls engine.bootstrap() EVERY turn
+  // (receipt E-1/E-2), which re-arms _recapEmitted each turn — so one-shot per
+  // lifecycle was not enough. This process-level map remembers which sessions
+  // have already seen their recap. It must survive reset()/bootstrap():
+  // that survival IS the 6.20.3 vs 6.20.2 boundary.
+  // Bounded LRU, cap 512 (Vision P1): the host never calls context-engine
+  // closeSession (receipt E-3), so there is no cleanup hook — eviction is the
+  // only bound, and it fails OPEN (an evicted session may see its recap once
+  // more) because permanent amnesia for long-lived sessions would be worse.
+  // Lesson referenced: engine.ts:474 `_resumeBootstrapped` is the same shape
+  // as an UNBOUNDED Set — out of this ticket's scope, fixed-by-construction here.
+  // Q4 fact-of-record: recap continuity is once-per-session within the process;
+  // the cross-session continuity surface belongs to storeOnEveryTurn, whose
+  // bounding is handed to the 6.21.x design ticket (orthogonal to injection).
+  private _recapShown = new Map<string, true>();
+  private _recapSessionId: string | null = null;
   private _generator: SummaryGenerator;
 
   constructor(manager: MemoryManager, config?: Partial<SessionResumeConfig>) {
@@ -75,6 +94,9 @@ export class SessionResumeManager {
         // v6.20.2: a fresh load re-arms exactly one injection (covers manager
         // reuse across sessionIds, where reset() is not explicitly called).
         this._recapEmitted = false;
+        // v6.20.3: which session the currently-loaded recap belongs to —
+        // NEVER reset here: _recapShown is process-level on purpose.
+        this._recapSessionId = sessionId;
         return {
           historyLoaded: this._recap?.recap !== null,
           sessionCount: this._recap?.recap ? 1 : 0,
@@ -107,8 +129,11 @@ export class SessionResumeManager {
     // v6.17.3: Single-line section — no prose wrapper, no newlines.
     if (this._config.injectMode === "recap") {
       if (!this._recap || !this._recap.formatted) return null;
-      if (this._recapEmitted) return null; // v6.20.2 one-shot: injected once per lifecycle
+      if (this._recapEmitted) return null; // v6.20.2 same-lifecycle one-shot (checked first, Vision Q5)
+      // v6.20.3: process-level once-per-session (checked second).
+      if (this._recapSessionId !== null && this._recapShown.has(this._recapSessionId)) return null;
       this._recapEmitted = true;
+      if (this._recapSessionId !== null) this._markRecapShown(this._recapSessionId);
       return `[Session Recap] ${this._recap.formatted}`;
     }
 
@@ -181,6 +206,19 @@ export class SessionResumeManager {
     this._history = null;
     this._recap = null;
     this._recapEmitted = false; // v6.20.2: re-arm on explicit reset
+    // v6.20.3: _recapShown deliberately NOT cleared — process-level survival
+    // across reset/bootstrap is the whole point of this ticket.
+  }
+
+  /** Map insertion order IS the LRU order; touch on re-show, evict oldest past cap. */
+  private _markRecapShown(sessionId: string): void {
+    this._recapShown.delete(sessionId); // refresh position (re-show after eviction)
+    this._recapShown.set(sessionId, true);
+    while (this._recapShown.size > RECAP_SHOWN_LRU_CAP) {
+      const oldest = this._recapShown.keys().next().value;
+      if (oldest === undefined) break;
+      this._recapShown.delete(oldest); // fail-open: evicted sessions may show once again
+    }
   }
 
   /**
