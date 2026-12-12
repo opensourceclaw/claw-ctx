@@ -14,6 +14,45 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ClawContextEngine } from "../../src/engine";
+import { SessionResumeManager } from "../../src/session-resume/bootstrap.js";
+
+/**
+ * S-4/S-4b were REWRITTEN on 2026-12-12 per the F-6 ruling appended to ticket
+ * task-friday-clawctx-recap-shown-map-20261212.md §三 (Jarvis, 票面缺陷自纠):
+ * the old assertions ("re-bootstrap / reset re-arms one injection") encoded
+ * v6.20.2 semantics that 6.20.3 exists to eliminate — the host calls
+ * engine.bootstrap() EVERY turn, so re-arm == per-turn re-injection == Peter's
+ * symptom. New semantics: once per session per PROCESS, surviving
+ * reset()/re-bootstrap(). Kept on the manager direct-call surface per ruling.
+ */
+function mkManagerDirect(sessions: string[]): SessionResumeManager {
+  const gens = new Map<string, number>(sessions.map((s) => [s, 0]));
+  const inner = {
+    injectConstitution: () => {},
+    store: async () => ({}),
+    search: async (query: string) => {
+      if (query === "session_summary") {
+        return [...gens.keys()].map((s) => {
+          const n = (gens.get(s) ?? 0) + 1;
+          gens.set(s, n);
+          return {
+            content: JSON.stringify({
+              theme: `theme-${s}-${n}`,
+              pendingTasks: [`pending-${s}-${n}`],
+              timestamp: 1721660000000 + n,
+              sessionId: s,
+            }),
+            score: 0.9,
+            timestamp: 1721660000000 + n,
+            metadata: { session_id: s },
+          };
+        });
+      }
+      return [{ content: "a memory hit", score: 0.9 }];
+    },
+  };
+  return new SessionResumeManager(inner as never, { injectMode: "recap" });
+}
 
 function mockLogger(): any {
   return { info: () => {}, error: () => {}, warn: () => {}, debug: () => {} };
@@ -77,31 +116,28 @@ describe("recap one-shot semantics (v6.20.2)", () => {
     expect(second).toContain("a memory hit");
   });
 
-  it("S-4: re-bootstrap (new session lifecycle) re-arms exactly one injection", async () => {
-    const engine = mkEngine({ injectMode: "recap" });
-    const params = { sessionId: "session-recap-once", sessionFile: "/tmp/session-recap-once.jsonl" };
-    await engine.bootstrap(params);
-    expect(await additionOf(engine)).toContain(RECAP_MARKER);
-    expect(await additionOf(engine)).not.toContain(RECAP_MARKER);
-
-    await engine.bootstrap(params); // same manager, new lifecycle start
-    expect(await additionOf(engine)).toContain(RECAP_MARKER);
-    expect(await additionOf(engine)).not.toContain(RECAP_MARKER);
+  it("S-4 (6.20.3 semantics, F-6 ruling 2026-12-12): re-bootstrap for the SAME session does NOT re-inject", async () => {
+    const mgr = mkManagerDirect(["session-recap-once"]);
+    await mgr.bootstrap("session-recap-once");
+    expect(mgr.assemble()).toContain(RECAP_MARKER); // first turn injects
+    expect(mgr.assemble()).toBeNull(); // same-lifecycle one-shot (v6.20.2, retained)
+    await mgr.bootstrap("session-recap-once"); // NEW lifecycle, same session
+    expect(mgr.assemble()).toBeNull(); // v6.20.3: shown map survives bootstrap
   });
 
-  it("S-4b: explicit reset() re-arms, and the recap content is re-loaded on bootstrap", async () => {
-    const engine = mkEngine({ injectMode: "recap" });
-    const params = { sessionId: "session-recap-once", sessionFile: "/tmp/session-recap-once.jsonl" };
-    await engine.bootstrap(params);
-    expect(await additionOf(engine)).toContain(RECAP_MARKER);
-    expect(await additionOf(engine)).not.toContain(RECAP_MARKER);
+  it("S-4b (6.20.3 semantics, F-6 ruling 2026-12-12): reset() keeps the shown map; other sessions keep their own first injection", async () => {
+    const mgr = mkManagerDirect(["session-recap-once", "session-other"]);
+    await mgr.bootstrap("session-recap-once");
+    expect(mgr.assemble()).toContain(RECAP_MARKER);
+    expect(mgr.assemble()).toBeNull();
 
-    (engine as any)._sessionResume.reset();
-    // after reset without re-bootstrap, recap data is gone (null) — no injection either way
-    expect(await additionOf(engine)).not.toContain(RECAP_MARKER);
+    mgr.reset(); // must NOT clear the process-level shown map
+    await mgr.bootstrap("session-recap-once");
+    expect(mgr.assemble()).toBeNull(); // survives reset + re-bootstrap
 
-    await engine.bootstrap(params); // re-bootstrap re-arms
-    expect(await additionOf(engine)).toContain(RECAP_MARKER);
+    await mgr.bootstrap("session-other"); // different session…
+    expect(mgr.assemble()).toContain(RECAP_MARKER); // …still gets exactly its own first
+    expect(mgr.assemble()).toBeNull();
   });
 
   it("S-5: full mode keeps injecting its history block on every turn (not one-shot)", async () => {
