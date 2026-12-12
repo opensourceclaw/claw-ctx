@@ -12,7 +12,7 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
-## [6.21.0] - 2026-12-11
+## [6.21.0] - 2026-12-12
 
 ### Fixed
 
@@ -35,6 +35,81 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
   for injected recall. Off by default because truncating a memory item silently
   loses content the caller may rely on; it exists for callers who want a hard
   ceiling on prompt noise.
+
+### Tests
+
+- `tests/memory-recall-hygiene.test.ts` (new, 6 cases): tagged `session_summary`
+  never reaches the prompt; an untagged record is still dropped by payload
+  shape; an ordinary memory hit is still injected (not a blanket drop);
+  `memoryMaxItemChars` is honoured when configured; the recap line survives when
+  the filter empties recall; `memoryExcludeTags` override is honoured.
+- 146 files / 1653 passed / 5 skipped / 0 failed (`--maxWorkers=1`, after
+  `npm run build`); `tsc --noEmit` clean; `npm run lint` 0 errors (186
+  pre-existing warnings).
+
+## [6.20.3] - 2026-12-12
+
+### Fixed
+
+- **The session recap is once per session, not once per bootstrap** — v6.20.2
+  re-armed its one-shot flag inside `bootstrap()`, but the host calls
+  `engine.bootstrap()` on every turn (measured: 12 `Loaded N previous
+  session(s)` lines from the single `engine.ts:648` call site in one gateway
+  day, three 6 seconds apart), so the flag re-armed every turn and the
+  `[Session Recap]` line still repeated, always with the previous turn's own
+  summary. `SessionResumeManager` now keeps a process-level `_recapShown` map
+  keyed by `sessionId` — bounded LRU, cap 512, eviction fails open — that
+  neither `bootstrap()` nor `reset()` clears. The v6.20.2 `_recapEmitted` flag
+  remains as the inner same-lifecycle gate. The recap is still loaded fresh on
+  every bootstrap; only its injection is suppressed.
+
+  Cross-session continuity remains out of scope: `storeOnEveryTurn` writes a
+  fresh summary every turn, so a new `sessionId` has no earlier record to load.
+  Storage-side bounding is handed to a 6.21.x design ticket.
+
+### Tests
+
+- `tests/session-resume/recap-shown-map.test.ts` (new, 5 cases): three-turn
+  host sequence injects on turn one only (5/5 red on the v6.20.2 tree),
+  freshness side-channel, reset survival, dual-session isolation, and the
+  LRU cap / fail-open eviction.
+- `tests/session-resume/recap-once.test.ts` S-4/S-4b rewritten under the
+  2026-12-12 F-6 adjudication; verified bidirectionally (green on the fix
+  tree, exactly those two red when `bootstrap.ts` is reverted to v6.20.2).
+- 145 files / 1647 passed / 5 skipped / 0 failed (`--maxWorkers=1`, twice,
+  identical); `tsc --noEmit` clean.
+
+## [6.20.2] - 2026-12-12
+
+### Fixed
+
+- **The session recap is injected once per session, not on every turn** —
+  `SessionResumeManager.assemble()` returned the recap block unconditionally, so
+  a session that loaded one recap re-sent it on every `assemble()` call. The
+  checkpoint path beside it had always consumed its recovery context exactly once
+  (`consumeRecovery()` plus a "recovery context consumed" log); the recap path
+  never got the equivalent. Three earlier changes touched this area — v5.11.3
+  fixed the same double-injection for checkpoint/recovery, v6.17.3 fixed the
+  recap *format*, v6.19.0 made recap the *default* — but none addressed how many
+  times it is injected.
+
+  `bootstrap.ts` now carries a `_recapEmitted` flag, cleared after the recap is
+  loaded and again in `reset()`, so a new session lifecycle re-arms exactly one
+  injection. `engine.ts` is unchanged.
+
+  This stayed hidden because `tests/engine-recap-injection.test.ts` pins the
+  single-line contract and calls `assemble()` exactly once, so it could not
+  observe repetition. The new suite exercises the second call.
+
+### Tests
+
+- 144 files / 1642 passed / 5 skipped / 0 failed (twice, single worker);
+  `tsc --noEmit` clean.
+- `tests/session-resume/recap-once.test.ts` (new): the second `assemble()` in a
+  session must not re-inject; `bootstrap()` and `reset()` each re-arm exactly one
+  injection; `full` / `disabled` modes behave unchanged.
+- `tests/engine-recap-injection.test.ts`: unchanged, still 2/2 — the pre-existing
+  single-line contract holds.
 
 ## [6.20.1] - 2026-12-10
 
