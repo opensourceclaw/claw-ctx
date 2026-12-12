@@ -12,6 +12,41 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.21.0] - 2026-12-12
+
+### Fixed
+
+- **Generic memory recall no longer prints serialized session summaries.**
+  session-resume stores every turn's continuity snapshot as a JSON blob tagged
+  `session_summary`. The recap/history path reads those records deliberately and
+  formats them into `Pending Tasks` / `Key Points`; generic recall in `assemble()`
+  searched with no type filter, so the same multi-KB JSON came back verbatim
+  through the prompt-style template and dominated the injected context (one
+  observed record was 16,851 characters on a single line). Recall now drops
+  records carrying an excluded tag, with a serialized-shape fallback
+  (`derivedBy: "session-summary"`) for writers that omit tags. The recap path is
+  untouched.
+
+### Added
+
+- `memoryExcludeTags` (default `["session_summary"]`) — tags dropped from generic
+  memory recall.
+- `memoryMaxItemChars` (default `0`, uncapped) — optional per-item character cap
+  for injected recall. Off by default because truncating a memory item silently
+  loses content the caller may rely on; it exists for callers who want a hard
+  ceiling on prompt noise.
+
+### Tests
+
+- `tests/memory-recall-hygiene.test.ts` (new, 6 cases): tagged `session_summary`
+  never reaches the prompt; an untagged record is still dropped by payload
+  shape; an ordinary memory hit is still injected (not a blanket drop);
+  `memoryMaxItemChars` is honoured when configured; the recap line survives when
+  the filter empties recall; `memoryExcludeTags` override is honoured.
+- 146 files / 1653 passed / 5 skipped / 0 failed (`--maxWorkers=1`, after
+  `npm run build`); `tsc --noEmit` clean; `npm run lint` 0 errors (186
+  pre-existing warnings).
+
 ## [6.20.3] - 2026-12-12
 
 ### Fixed
