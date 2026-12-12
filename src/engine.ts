@@ -179,7 +179,47 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
   /** M3.1: hard bottom of the keep set — never fewer than this (default 2) */ minKeepFloor?: number;
   /** M3.2: disable folding oversized kept messages (default on) */ foldEnabled?: boolean;
   /** M3.2/§5.2.1: fold-file retention in days (default 7) */ foldRetentionDays?: number;
-  /** M3.2/§5.2.1: fold directory cap in bytes (default 256 MB) */ foldMaxBytes?: number }
+  /** M3.2/§5.2.1: fold directory cap in bytes (default 256 MB) */ foldMaxBytes?: number;
+  /** v6.21.0: tags dropped from generic memory recall (default ["session_summary"]); the recap path is unaffected. */
+  memoryExcludeTags?: string[];
+  /** v6.21.0: per-item char cap for injected memory recall (default 0 = uncapped). */
+  memoryMaxItemChars?: number }
+
+// v6.21.0 — generic memory recall hygiene.
+//
+// session-resume stores each turn's continuity snapshot as a serialized JSON blob
+// (session-resume/bootstrap.ts → manager.store(JSON.stringify(summary), "episodic",
+// ["session_summary","continuity"])). Two readers exist:
+//   • the recap/history path searches the `session_summary` type on purpose and
+//     formats Pending Tasks / Key Points — that is the intended output;
+//   • generic recall (assemble() below) searches with no type filter, so the same
+//     blobs came back verbatim through the prompt-style template and printed
+//     multi-KB JSON into the transcript.
+// Filtering here touches only the generic path.
+const DEFAULT_MEMORY_EXCLUDE_TAGS = ["session_summary"];
+// Off by default: truncating a recall item silently loses content the caller
+// may rely on. The knob exists for callers who want a hard per-item ceiling.
+const DEFAULT_MEMORY_MAX_ITEM_CHARS = 0;
+
+function isExcludedMemoryRecord(m: any, excludeTags: string[]): boolean {
+  const tags = Array.isArray(m?.tags) ? m.tags : [];
+  for (const tag of tags) {
+    if (typeof tag !== "string") continue;
+    const lower = tag.toLowerCase();
+    if (excludeTags.some((x) => x.toLowerCase() === lower)) return true;
+  }
+  // Shape fallback: a writer may omit tags. The payload is the session-resume
+  // summary object, identifiable by its derived-lineage marker.
+  const content = typeof m?.content === "string" ? m.content : "";
+  if (!content.trimStart().startsWith("{")) return false;
+  return /"derivedBy"\s*:\s*"session-summary"/.test(content.slice(0, 4096));
+}
+
+/** Cap one memory item so a single record cannot dominate the prompt. */
+function capMemoryItem(content: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || maxChars <= 0 || content.length <= maxChars) return content;
+  return `${content.slice(0, maxChars)}…[truncated ${content.length - maxChars} chars]`;
+}
 
 /**
  * M1 (task book §3, R-4) — single source of truth for the compaction target.
@@ -791,6 +831,16 @@ export class ClawContextEngine {
     const budget = p.tokenBudget ?? 4000;
     let mems: any[] = this.cache.get(q) ?? [];
     if (!mems.length) { try { const r = await this.manager.search(q, undefined, this.config.topK ?? 10); mems = (r as any)?.memories ?? r ?? []; if (Array.isArray(mems)) this.cache.set(q, mems); } catch (e) { this.logger.warn("[claw-ctx] search fail:", e); } }
+    // v6.21.0: generic recall drops continuity snapshots — the recap/history path
+    // formats them deliberately, and a raw JSON blob here is prompt noise only.
+    if (Array.isArray(mems) && mems.length > 0) {
+      const excludeTags = this.config.memoryExcludeTags ?? DEFAULT_MEMORY_EXCLUDE_TAGS;
+      const before = mems.length;
+      mems = mems.filter((m: any) => !isExcludedMemoryRecord(m, excludeTags));
+      if (mems.length !== before && this.config.debug) {
+        this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} excluded record(s)`);
+      }
+    }
     if (!Array.isArray(mems) || mems.length === 0) {
       // v5.2.1: Still inject RL/governance/cross-domain/CI even without memories (cached)
       // v6.8.0: role-aware ordering + conflict arbitration at the assembly layer
@@ -838,11 +888,12 @@ export class ClawContextEngine {
     }
 
     // Convert to scored items
+    const maxItemChars = this.config.memoryMaxItemChars ?? DEFAULT_MEMORY_MAX_ITEM_CHARS;
     let scoreFieldMissing = 0;
     let items: ScoredItem[] = mems.map((m: any) => {
       const hit = readHitScore(m);
       if (hit.missing) scoreFieldMissing++;
-      return { content: m.content ?? "", score: hit.score };
+      return { content: capMemoryItem(m.content ?? "", maxItemChars), score: hit.score };
     });
 
     // Apply C2 confidence gating
