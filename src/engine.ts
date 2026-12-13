@@ -184,7 +184,13 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
   /** v6.21.0: tags dropped from generic memory recall (default ["session_summary"]); the recap path is unaffected. */
   memoryExcludeTags?: string[];
   /** v6.21.0: per-item char cap for injected memory recall (default 0 = uncapped). */
-  memoryMaxItemChars?: number }
+  memoryMaxItemChars?: number;
+  /**
+   * v6.22.0: sessionId prefixes quarantined from long-term memory. A matching
+   * session writes nothing (all three record classes) and its stock records
+   * never rank in generic recall. `[]` opts every prefix back in.
+   */
+  memoryExcludeSessionPrefixes?: string[] }
 
 // v6.21.0 — generic memory recall hygiene.
 //
@@ -202,6 +208,33 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
 // recall (grep-verified at 0fb8e42), facts back-references resolve by integer
 // index and never pass through this layer. memoryExcludeTags: [] opts back in.
 const DEFAULT_MEMORY_EXCLUDE_TAGS = ["session_summary", "raw-evidence"];
+// v6.22.0 — internal-session quarantine. The host runs effect work under
+// sessionIds prefixed "internal-session-" (derived deterministically from the
+// run id: internal-session-effects-<sanitized runId>-<hash>). Those records
+// have no readers, and the host removes the session with the run lifecycle, so
+// every write is pure pool pollution. One prefix list gates all three record
+// classes on the write side and filters stock records on the read side.
+const DEFAULT_MEMORY_EXCLUDE_SESSION_PREFIXES = ["internal-session-"];
+// Heuristic family for the lazy self-check (host-rename guard): ids that LOOK
+// machine-internal but are not in the configured list. Checked on the write
+// path only — never a startup scan (zero extra IO), warned once per family.
+const SUSPECT_SESSION_PREFIX_RE = /^(internal|system|service)[-_]/;
+
+/** Prefix predicate shared by every write and read gate — single source. */
+function matchesSessionPrefix(sessionId: string, prefixes: string[]): boolean {
+  for (const p of prefixes) {
+    if (typeof p === "string" && p !== "" && sessionId.startsWith(p)) return true;
+  }
+  return false;
+}
+
+/** Session id carried by a stored record, host and engine spellings alike. */
+function recordSessionId(m: any): string {
+  const meta = m?.metadata;
+  if (typeof meta?.session_id === "string") return meta.session_id;
+  if (typeof meta?.sessionId === "string") return meta.sessionId;
+  return typeof m?.sessionId === "string" ? m.sessionId : "";
+}
 // Off by default: UT-2 (context-overflow-m1m3) pins full-counting of oversized
 // memory items into estimatedTokens — any non-zero default truncates that item
 // and breaks the contract. The knob exists for callers wanting a hard ceiling.
@@ -702,9 +735,38 @@ export class ClawContextEngine {
     return { bootstrapped: true, importedMessages, memoryOk, contextOk, reason: "Claw Context bootstrapped" };
   }
 
+  /** Configured quarantine prefixes ([] = opt-back-in honored, never defaulted). */
+  private _excludeSessionPrefixes(): string[] {
+    const cfg = this.config.memoryExcludeSessionPrefixes;
+    return Array.isArray(cfg) ? cfg : DEFAULT_MEMORY_EXCLUDE_SESSION_PREFIXES;
+  }
+
+  /** Prefixes already warned about by the lazy self-check (one warn per family). */
+  private _suspectWarned = new Set<string>();
+
+  /**
+   * v6.22.0: single quarantine predicate used by every write gate and the read
+   * filter. Trips the lazy self-check on first sight of an unlisted
+   * internal/system/service-looking session id (string check only, zero IO).
+   */
+  isExcludedSession(sessionId: string): boolean {
+    const prefixes = this._excludeSessionPrefixes();
+    if (typeof sessionId === "string" && sessionId !== "" && SUSPECT_SESSION_PREFIX_RE.test(sessionId)
+      && !matchesSessionPrefix(sessionId, prefixes)) {
+      const family = sessionId.match(SUSPECT_SESSION_PREFIX_RE)?.[0] ?? sessionId;
+      if (!this._suspectWarned.has(family)) {
+        this._suspectWarned.add(family);
+        this.logger.warn(`[claw-ctx] suspected internal-prefix session "${family}…" not in memoryExcludeSessionPrefixes — its records will enter long-term memory`);
+      }
+    }
+    return typeof sessionId === "string" && sessionId !== "" && matchesSessionPrefix(sessionId, prefixes);
+  }
+
   async ingest(p: { sessionId: string; sessionKey?: string; message: any; isHeartbeat?: boolean }): Promise<{ ingested: boolean }> {
     if (this.config.debug) this.logger.info(`[claw-ctx] ingest() called, sessionId=${p.sessionId}, role=${p.message?.role}`);
     if (p.isHeartbeat) return { ingested: false };
+    // v6.22.0: quarantined session — no raw-evidence, no state, no dep-tracker feed.
+    if (this.isExcludedSession(p.sessionId)) return { ingested: false };
     this._session(p.sessionId);
     const c = extractText(p.message);
     if (!c || c.length < 20) return { ingested: false };
@@ -741,6 +803,8 @@ export class ClawContextEngine {
   async ingestBatch(p: { sessionId: string; sessionKey?: string; messages: any[]; isHeartbeat?: boolean }): Promise<{ ingestedCount: number }> {
     if (this.config.debug) this.logger.info(`[claw-ctx] ingestBatch() called, sessionId=${p.sessionId}, messages=${p.messages?.length ?? 0}`);
     if (p.isHeartbeat) return { ingestedCount: 0 };
+    // v6.22.0: same gate as ingest — the batch path stores raw-evidence too.
+    if (this.isExcludedSession(p.sessionId)) return { ingestedCount: 0 };
     this._session(p.sessionId);
     let n = 0;
     for (const m of p.messages) {
@@ -845,6 +909,19 @@ export class ClawContextEngine {
       mems = mems.filter((m: any) => !isExcludedMemoryRecord(m, excludeTags));
       if (mems.length !== before && this.config.debug) {
         this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} excluded record(s)`);
+      }
+    }
+    // v6.22.0: stock defense — records written before the write-side gates may
+    // still sit in the store; quarantined sessions have no readers and their
+    // ids are rebuilt per run (host remove lifecycle), so they must never rank.
+    {
+      const exPrefixes = this._excludeSessionPrefixes();
+      if (Array.isArray(mems) && mems.length > 0 && exPrefixes.length > 0) {
+        const before = mems.length;
+        mems = mems.filter((m: any) => !matchesSessionPrefix(recordSessionId(m), exPrefixes));
+        if (mems.length !== before && this.config.debug) {
+          this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} quarantined-session record(s)`);
+        }
       }
     }
     // v6.21.1 B1: content-hash dedup. Real hosts duplicate as SAME CONTENT under
@@ -1537,7 +1614,9 @@ export class ClawContextEngine {
         }
 
         // 2. Persist updated snapshot to claw-mem so restart sees post-compaction state
-        if (this._checkpointManager) {
+        // v6.22.0: skip when the session is quarantined (checkpoint writes a
+        // session_snapshot; the judgment lives here, on the caller side).
+        if (this._checkpointManager && !this.isExcludedSession(p.sessionTarget?.sessionId || p.sessionId)) {
           try {
             await this._checkpointManager.checkpoint(this._sessionState ?? undefined);
           } catch (e: any) {
@@ -2749,6 +2828,9 @@ export class ClawContextEngine {
   async afterTurn(p: { sessionId: string; sessionKey?: string; sessionFile: string; messages: any[]; prePromptMessageCount: number; autoCompactionSummary?: string; isHeartbeat?: boolean; tokenBudget?: number; availableTools?: Set<string> | string[]; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; model?: string }): Promise<void> {
     if (this.config.debug) this.logger.info(`[claw-ctx] afterTurn() called, sessionId=${p.sessionId}, messages=${p.messages?.length ?? 0}`);
     if (p.isHeartbeat) return;
+    // v6.22.0: quarantined session — skips ingest forwarding, summary store,
+    // compaction-derived store and the checkpoint(snapshot) call below.
+    if (this.isExcludedSession(p.sessionId)) return;
     this._session(p.sessionId);
 
     // v5.9.3: Ingest new messages when afterTurn is called directly (without prior ingest)
