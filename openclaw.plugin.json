@@ -1,6 +1,6 @@
 {
   "id": "claw-ctx",
-  "version": "6.21.1",
+  "version": "6.22.0",
   "kind": "context-engine",
   "name": "Claw Context Engine",
   "description": "Standalone Context Engine with claw-mem integration for OpenClaw",
@@ -70,13 +70,19 @@
       "memoryExcludeTags": {
         "type": "array",
         "items": { "type": "string" },
-        "description": "Tags dropped from generic memory recall; the session-resume recap path is unaffected (default: [\"session_summary\"])",
-        "default": ["session_summary"]
+        "description": "Tags dropped from generic memory recall; the session-resume recap path is unaffected (default: [\"session_summary\", \"raw-evidence\"])",
+        "default": ["session_summary", "raw-evidence"]
       },
       "memoryMaxItemChars": {
         "type": "number",
         "description": "Per-item character cap for injected memory recall (default: 0 = uncapped; a nonzero value truncates long recall items)",
         "default": 0
+      },
+      "memoryExcludeSessionPrefixes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "SessionId prefixes quarantined from long-term memory: matching sessions write nothing and their stock records never rank in generic recall; [] opts back in (default: [\"internal-session-\"])",
+        "default": ["internal-session-"]
       }
     }
   },
