@@ -12,6 +12,49 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.22.0] - 2026-12-13
+
+### Added
+
+- **`memoryExcludeSessionPrefixes` config key** (default `["internal-session-"]`) —
+  sessions whose id starts with a listed prefix are quarantined from long-term
+  memory. `[]` opts every prefix back in; a custom list excludes exactly what it
+  names. The key mirrors `memoryExcludeTags` semantics (list absent ⇒ defaults).
+- **Lazy self-check on the write path** — the first time a sessionId matching
+  `/^(internal|system|service)[-_]/` is seen while NOT covered by the list, one
+  `warn` is logged per prefix family (`suspected internal-prefix session …`).
+  String check only: zero extra IO, no startup scan. This is the host-rename
+  guard — a future internal session family surfaces on its very first turn.
+
+### Changed
+
+- **Host-internal effect sessions no longer write to long-term memory** — the
+  host derives deterministic ids (`internal-session-effects-<runId>-<hash>`) for
+  its internal effect runs. These records have no readers on the claw-ctx/claw-mem
+  side, and the host removes the session with the run lifecycle, yet they had
+  grown to 90.8% of the newest 500 memory records (454/500 measured
+  2026-12-13) — crowding every cross-session recall window. All three record
+  classes are now gated at the engine-side entries that produce them:
+  `ingest()`/`ingestBatch()` (raw-evidence), `afterTurn()` (session summary and
+  compaction-derived stores) and the two checkpoint call sites in `engine.ts`
+  (session_snapshot, judged before `CheckpointManager.checkpoint` — the
+  checkpoint module itself is unchanged).
+- **Read-side stock defense** — `assemble()` generic recall additionally drops
+  records whose metadata sessionId matches an excluded prefix, so the ~11.8k
+  stock internal records written before this release never rank either. Honest
+  boundary: `getRecent(500)` cuts its pool before filtering, so this does not by
+  itself restore the 500-record window span; recovery comes from the write-side
+  stop bleeding plus time (measured growth 363–383 records/day, of which
+  323–346 internal, so stock dilutes within roughly two weeks — see ticket
+  C-2 T0/T+N criteria).
+- **Ordinary sessions are untouched** — all three record classes keep being
+  written for any sessionId not on the exclude list (pinned by tests).
+- **`memoryExcludeSessionPrefixes` is now settable from host config**
+  (openclaw.json) — previously the key only took effect as the engine-level
+  default; an explicit user setting was silently dropped by the plugin
+  registration passthrough (DV-3 patch, reachability pinned by a register()-path
+  test).
+
 ## [6.21.1] - 2026-12-13
 
 ### Changed
