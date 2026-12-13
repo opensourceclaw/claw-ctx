@@ -12,6 +12,47 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.21.1] - 2026-12-13
+
+### Changed
+
+- **Generic recall drops `raw-evidence` by default** — the two `store()` sites in
+  `engine.ts` persist every tool call as an episodic record tagged
+  `raw-evidence` (6-13 KB of tool JSON each). On a real workspace copy, 36 of 50
+  sampled recall hits were such records. No consumer reads them back through
+  generic recall (grep-verified at `0fb8e42`); facts evidence back-references
+  resolve by integer index and never pass through the recall layer, so
+  `facts_query`/`memory_get` are unaffected. `DEFAULT_MEMORY_EXCLUDE_TAGS` is now
+  `["session_summary", "raw-evidence"]`; `memoryExcludeTags: []` opts back in.
+- **Recall results are deduplicated by content hash, not record id** — real
+  duplicates are the SAME content stored under DIFFERENT ids per turn
+  (measured: same-id repeats 0, same-content repeats 20 of 50), so an id-keyed
+  dedup would no-op. The key is `sha1(content)`; the highest-scoring copy wins;
+  contentless/unhashable records pass through (fail-open). Dedup runs after the
+  exclusion filter and before budget selection, on the post-cache read path so
+  first lookup and cache hit behave identically.
+- **After dedup the injected item count may be below `topK` — that is the fix,
+  not a shrinkage**: duplicate slots never deserved their budget in the first
+  place. No over-fetching was introduced.
+
+### Fixed
+
+- **`memoryMaxItemChars` default-0 rationale corrected** — the earlier wording
+  ("truncating silently loses content") was a soft preference, and the v6.21.0
+  PR description misattributed UT-2 to the system prompt. The real constraint:
+  UT-2 (`tests/unit/context-overflow-m1m3.test.ts`) feeds a 120 KB memory ITEM
+  through generic recall and pins its full cost in `estimatedTokens`; ANY
+  non-zero default truncates that item and breaks the contract. Default stays 0,
+  now for a verifiable reason.
+
+### Tests
+
+- `tests/memory-recall-hygiene.test.ts` gains five v6.21.1 cases (all six
+  v6.21.0 contracts retained): raw-evidence default drop; explicit opt-back-in;
+  7×same-content-different-ids collapsing; contentless pass-through;
+  dedup-before-budget. New assertions were verified red on the v6.21.0 tree
+  (4 failed / 7 passed there) and green on this one.
+
 ## [6.21.0] - 2026-12-12
 
 ### Fixed
