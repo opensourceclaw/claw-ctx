@@ -246,7 +246,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     } else {
       api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
     }
-    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number } = {
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number; memoryExcludeSessionPrefixes?: string[] } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
@@ -262,6 +262,9 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
         ? (pluginConfig.memoryExcludeTags as unknown[]).filter((t): t is string => typeof t === "string") : undefined,
       memoryMaxItemChars: typeof pluginConfig.memoryMaxItemChars === "number"
         ? (pluginConfig.memoryMaxItemChars as number) : undefined,
+      // v6.22.0 DV-3: internal-session quarantine key (absent ⇒ engine defaults)
+      memoryExcludeSessionPrefixes: Array.isArray(pluginConfig.memoryExcludeSessionPrefixes)
+        ? (pluginConfig.memoryExcludeSessionPrefixes as unknown[]).filter((t): t is string => typeof t === "string") : undefined,
     };
 
     const instanceId = `ctx-${Math.random().toString(36).slice(2, 8)}`;
