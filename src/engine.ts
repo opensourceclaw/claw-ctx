@@ -25,6 +25,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
+import { createHash } from "node:crypto";
 import { createRequire } from "module";
 import { ConfidenceGate, type ConfidenceMode, type ConfidenceReport } from "./confidence_gate.js";
 import { loadDelegate, type CompactionDelegateResult, type ContextEngineSessionTarget } from "./host-contract.js";
@@ -196,9 +197,14 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
 //     blobs came back verbatim through the prompt-style template and printed
 //     multi-KB JSON into the transcript.
 // Filtering here touches only the generic path.
-const DEFAULT_MEMORY_EXCLUDE_TAGS = ["session_summary"];
-// Off by default: truncating a recall item silently loses content the caller
-// may rely on. The knob exists for callers who want a hard per-item ceiling.
+// v6.21.1: raw-evidence joins the default drop list — it is tool-call JSON that
+// claw-ctx itself stores (:707/:744); zero consumers read it back through generic
+// recall (grep-verified at 0fb8e42), facts back-references resolve by integer
+// index and never pass through this layer. memoryExcludeTags: [] opts back in.
+const DEFAULT_MEMORY_EXCLUDE_TAGS = ["session_summary", "raw-evidence"];
+// Off by default: UT-2 (context-overflow-m1m3) pins full-counting of oversized
+// memory items into estimatedTokens — any non-zero default truncates that item
+// and breaks the contract. The knob exists for callers wanting a hard ceiling.
 const DEFAULT_MEMORY_MAX_ITEM_CHARS = 0;
 
 function isExcludedMemoryRecord(m: any, excludeTags: string[]): boolean {
@@ -840,6 +846,30 @@ export class ClawContextEngine {
       if (mems.length !== before && this.config.debug) {
         this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} excluded record(s)`);
       }
+    }
+    // v6.21.1 B1: content-hash dedup. Real hosts duplicate as SAME CONTENT under
+    // DIFFERENT ids (storeOnEveryTurn mints a fresh id per turn), so the dedup key
+    // is sha1(content), never the record id (measured: same-id repeats 0,
+    // same-content repeats 20 / 50). Highest-scoring copy wins; contentless or
+    // unhashable records pass through untouched (6.21.0 fail-open style).
+    if (Array.isArray(mems) && mems.length > 1) {
+      const best = new Map<string, { rec: any; score: number; idx: number }>();
+      const unhashable: Array<{ rec: any; idx: number }> = [];
+      mems.forEach((m: any, idx: number) => {
+        const content = typeof m?.content === "string" ? m.content : "";
+        if (!content.trim()) { unhashable.push({ rec: m, idx }); return; }
+        const key = createHash("sha1").update(content).digest("hex");
+        const score = readHitScore(m).score;
+        const cur = best.get(key);
+        if (!cur || score > cur.score) best.set(key, { rec: m, score, idx });
+      });
+      const kept = [...best.values(), ...unhashable]
+        .sort((a, b) => a.idx - b.idx)
+        .map((entry) => entry.rec);
+      if (kept.length !== mems.length && this.config.debug) {
+        this.logger.info(`[claw-ctx] memory recall dedup dropped ${mems.length - kept.length} duplicate-content record(s)`);
+      }
+      mems = kept;
     }
     if (!Array.isArray(mems) || mems.length === 0) {
       // v5.2.1: Still inject RL/governance/cross-domain/CI even without memories (cached)
