@@ -196,3 +196,70 @@ describe("generic memory recall hygiene (v6.21.0)", () => {
     expect(addition).not.toContain("SECRET-MARKER");
   });
 });
+
+// ── v6.21.1 (RECALL-NOISE): raw-evidence default drop + content-hash dedup ──
+//
+// Basis notes (ticket §验收.2): the reversed-order counterexample (same id with
+// different tags) is NOT observable on real data — measured same-id repeats = 0 —
+// so no case constructs it. Duplicate shape replicates Peter's library probe:
+// SAME content under DIFFERENT ids, 6-7 copies per top-10 (B1).
+const RECALL_DUP = "tool-call evidence blob ".repeat(30);
+
+describe("recall noise hygiene (v6.21.1)", () => {
+  it("drops raw-evidence records from generic recall by default", async () => {
+    const engine = mkEngine({}, mkManager(async () => [
+      { content: "useful memory", score: 0.9, tags: [] },
+      { content: '{"tool":{"name":"exec"}}', score: 0.95, tags: ["raw-evidence"] },
+    ]));
+    const addition = (await assembleWith(engine, "hello")).systemPromptAddition ?? "";
+    expect(addition).toContain("useful memory");
+    expect(addition).not.toContain('"tool"');
+  });
+
+  it("memoryExcludeTags: [] opts raw-evidence back in (override honoured)", async () => {
+    const engine = mkEngine(
+      { memoryExcludeTags: [] },
+      mkManager(async () => [{ content: '{"tool":{"name":"exec"}}', score: 0.95, tags: ["raw-evidence"] }]),
+    );
+    const addition = (await assembleWith(engine, "hello")).systemPromptAddition ?? "";
+    expect(addition).toContain('"tool"');
+  });
+
+  it("collapses seven same-content records with different ids into one injected item (B1 shape)", async () => {
+    const copies = Array.from({ length: 7 }, (_, i) => ({
+      content: RECALL_DUP,
+      score: 0.5 + i * 0.05,
+      tags: [],
+    }));
+    const engine = mkEngine({}, mkManager(async () => [
+      { content: "another memory", score: 0.4, tags: [] },
+      ...copies,
+    ]));
+    const addition = (await assembleWith(engine, "hello")).systemPromptAddition ?? "";
+    expect(addition.split(RECALL_DUP).length - 1).toBe(1);
+    expect(addition).toContain("another memory");
+  });
+
+  it("passes contentless records through dedup without erasing neighbours", async () => {
+    const engine = mkEngine({}, mkManager(async () => [
+      { score: 0.9, tags: [] },
+      { content: "", score: 0.9, tags: [] },
+      { content: "kept memory", score: 0.9, tags: [] },
+      { content: "kept memory", score: 0.9, tags: [] },
+    ]));
+    const addition = (await assembleWith(engine, "hello")).systemPromptAddition ?? "";
+    expect(addition.split("kept memory").length - 1).toBe(1); // duplicates still collapse
+    expect(addition).toContain("kept memory"); // unhashable records did not poison the pass
+  });
+
+  it("dedups before budget selection so a unique tail survives heavy duplication (B2)", async () => {
+    const dups = Array.from({ length: 6 }, () => ({ content: RECALL_DUP, score: 0.8, tags: [] }));
+    const engine = mkEngine({}, mkManager(async () => [
+      ...dups,
+      { content: "unique tail", score: 0.79, tags: [] },
+    ]));
+    const addition = (await assembleWith(engine, "hello")).systemPromptAddition ?? "";
+    expect(addition).toContain("unique tail");
+    expect(addition.split(RECALL_DUP).length - 1).toBe(1);
+  });
+});
