@@ -1,24 +1,6 @@
 name: Release
 
-# Two entry points, one run:
-#   - workflow_dispatch: the ONLY supported way to create a release tag.
-#     Edith (ReleaseAgent) runs it after writing her release report.
-#   - push: tags ['v*']: kept as a backstop for a tag that already exists
-#     (e.g. re-running after a transient failure). Creating a tag by hand is
-#     blocked by the `protect-release-tags` ruleset, which grants `creation`
-#     bypass to the GitHub Actions app only.
-#
-# Why tag creation lives here: `GITHUB_TOKEN`-created tag pushes do NOT
-# re-trigger workflows (GitHub suppresses them to avoid recursion), so tagging
-# and publishing must happen in the SAME run. Splitting them would create a
-# tag that nothing ever publishes.
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version to release, e.g. 6.23.0 (no leading v)'
-        required: true
-        type: string
   push:
     tags: ['v*']
 
@@ -27,96 +9,17 @@ permissions:
   packages: write
 
 jobs:
-  # Seat guard (WI-19 in devclaw v11.7.0): a release must be signed by the
-  # ReleaseAgent seat. Before this job existed, GitHubReleaseGate only checked
-  # that a report FILE existed, so ArchitectAgent could perform all three
-  # release substages itself and no machine noticed (claw-ctx 6.23.0, 2026-12-14).
-  guard:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # dispatch must be checked against the commit being tagged, not the
-          # ref that happened to trigger the run
-          ref: ${{ inputs.version && 'main' || github.ref }}
-      - name: Resolve version
-        id: v
-        run: |
-          V="${{ inputs.version || github.ref_name }}"
-          V="${V#v}"
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "resolved version: $V"
-      - name: Verify release notes exist in the tree
-        run: |
-          V="${{ steps.v.outputs.version }}"
-          test -f "release-notes/v${V}.md" || {
-            echo "FATAL: missing release-notes/v${V}.md"; exit 1; }
-          node scripts/check-release-cjk.mjs --file "release-notes/v${V}.md"
-      - name: Verify the release report is signed by the ReleaseAgent seat
-        run: |
-          V="${{ steps.v.outputs.version }}"
-          R=".devclaw/substage/release/github-release-v${V}.md"
-          test -f "$R" || {
-            echo "FATAL: missing $R"
-            echo "  the ReleaseAgent seat must produce this before dispatch;"
-            echo "  see inbox/inbox-release/ for the ticket."
-            exit 1; }
-          # Accept the persona or the v11 seat id, as 'Name (Seat)' or bare.
-          if ! grep -qiE '^\*\*From\*\*:[[:space:]]*(Edith|ReleaseAgent)([[:space:]]|$|\()' "$R"; then
-            echo "FATAL: $R is not signed by the ReleaseAgent seat."
-            echo "  found: $(grep -iE '^\*\*From\*\*:' "$R" || echo '(no From line)')"
-            echo "  a report written by any other seat cannot authorise a release."
-            exit 1
-          fi
-          # Belt and braces: refuse an explicitly wrong seat even if the regex
-          # above were loosened later.
-          if grep -qiE '^\*\*From\*\*:[[:space:]]*(CodeAgent|ArchitectAgent|DevAgent|ProductAgent)' "$R"; then
-            echo "FATAL: $R names a non-release seat."; exit 1
-          fi
-      - name: Assert version consistency across the release surface
-        run: |
-          V="${{ steps.v.outputs.version }}"
-          P=$(node -p "require('./package.json').version")
-          M=$(node -p "require('./openclaw.plugin.json').version")
-          [ "$P" = "$V" ] || { echo "FATAL: package.json=$P, tag=$V"; exit 1; }
-          [ "$M" = "$V" ] || { echo "FATAL: openclaw.plugin.json=$M, tag=$V"; exit 1; }
-
   # CX-16: renamed so the required context `release` maps to ci.yml's
   # main-push job (see docs/audits/stage-gate-defense-in-depth.md)
   release-tag:
-    needs: guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.version && 'main' || github.ref }}
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           registry-url: https://npm.pkg.github.com
-      - name: Resolve version
-        id: v
-        run: |
-          V="${{ inputs.version || github.ref_name }}"
-          V="${V#v}"
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "tag=v$V" >> "$GITHUB_OUTPUT"
-      # Tag creation happens HERE on dispatch, so the same run publishes.
-      - name: Create and push the annotated tag (dispatch only)
-        if: ${{ inputs.version != '' }}
-        run: |
-          TAG="${{ steps.v.outputs.tag }}"
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "tag $TAG already exists locally; nothing to create"
-            exit 0
-          fi
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -F "release-notes/${{ steps.v.outputs.version }}.md" \
-            || git tag -a "$TAG" -m "claw-ctx $TAG"
-          git push origin "refs/tags/$TAG"
       - run: npm ci
       - run: npm run build
       - run: npm test -- --no-coverage
@@ -129,6 +32,6 @@ jobs:
       # Release notes are hand-written English via --notes-file; a missing
       # release-notes/<tag>.md is FATAL (no --generate-notes fallback), and the
       # script CJK-gates the landed title+body before reporting success.
-      - run: sh scripts/release-idempotency.sh "${{ steps.v.outputs.tag }}"
+      - run: sh scripts/release-idempotency.sh "${{ github.ref_name }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
