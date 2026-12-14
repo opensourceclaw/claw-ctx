@@ -1,7 +1,7 @@
 {
   "name": "@opensourceclaw/claw-ctx",
   "version": "6.23.0",
-  "description": "Context Engine for OpenClaw with C2 gating, RL injection, governance, cross-domain, and CI/CD signals \u2014 standalone TypeScript plugin",
+  "description": "Context Engine for OpenClaw with C2 gating, RL injection, governance, cross-domain, and CI/CD signals — standalone TypeScript plugin",
   "main": "dist/index.js",
   "type": "module",
   "publishConfig": {
@@ -41,16 +41,14 @@
     }
   },
   "scripts": {
-    "audit:seats": "node scripts/audit-seat-execution.mjs",
-    "audit:seats:strict": "node scripts/audit-seat-execution.mjs --strict",
     "build": "node scripts/gen-version.mjs && tsc && cp openclaw.plugin.json dist/ && chmod +x dist/cli.js",
-    "docs": "typedoc",
     "lint": "eslint src/",
+    "setup": "git config core.hooksPath .githooks || echo '[setup] not a git checkout — core.hooksPath skipped'",
     "postinstall": "node scripts/postinstall-hooks.mjs",
-    "setup": "git config core.hooksPath .githooks || echo '[setup] not a git checkout \u2014 core.hooksPath skipped'",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "docs": "typedoc"
   },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "^0.84.2",
