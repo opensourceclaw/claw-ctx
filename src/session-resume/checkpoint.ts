@@ -30,6 +30,56 @@ const defaultLogger: CheckpointLogger = {
   error: (msg, data) => console.error(`[CheckpointManager] ERROR: ${msg}`, data || ""),
 };
 
+// ── v6.23.0 recovery injection bounds (A-1/A-4, R-9) ────────────────────────
+// Quota lives at the PRODUCTION point (this file): both injection paths in
+// engine.ts only carry the string. Defaults per iteration-planning; invalid
+// values (<=0 / NaN / non-number) resolve to defaults, never to "unlimited".
+export const DEFAULT_RECOVERY_LIMITS = {
+  maxSessions: 3,
+  maxItemChars: 600,
+  maxTotalChars: 2000,
+} as const;
+
+/** Design §Q1: single marker, appended at every field/block truncation. */
+export const TRUNCATION_MARKER = "… (truncated)";
+/** Multi-block separator (unchanged since v5.x — the injection format contract). */
+const RECOVERY_BLOCK_SEP = "\n\n---\n\n";
+/** Room reserved for the omission note inside the total-char cap. */
+const OMISSION_NOTE_RESERVE = 64;
+
+function resolveLimit(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+/**
+ * v6.23.0 A-4: the shared injection-time defense line. NOT the quota (A-1
+ * already capped production) — it is the alarm for any future producer that
+ * builds a recovery string without going through getRecoveryContext.
+ * Pure function so unit tests can pin it without a manager.
+ */
+export function assertRecoveryWithinBounds(
+  text: string | null | undefined,
+  maxTotalChars: number,
+): { ok: boolean; length: number } {
+  const length = typeof text === "string" ? text.length : 0;
+  if (length === 0) return { ok: true, length: 0 };
+  return { ok: length <= resolveLimit(maxTotalChars, DEFAULT_RECOVERY_LIMITS.maxTotalChars), length };
+}
+
+/**
+ * v6.23.0: truncate to `limit` INCLUDING the marker, cutting on a
+ * whitespace boundary (never mid-word). Only when the window holds no
+ * whitespace at all (one giant token) is a hard cut allowed.
+ */
+function truncateAtBoundary(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const budget = Math.max(1, limit - TRUNCATION_MARKER.length);
+  let cut = text.lastIndexOf("\n", budget);
+  if (cut <= 0) cut = text.lastIndexOf(" ", budget);
+  if (cut <= 0) cut = budget;
+  return text.slice(0, cut).replace(/\s+$/, "") + TRUNCATION_MARKER;
+}
+
 export class CheckpointManager {
   private _config: CheckpointConfig;
   private _turnCounter = 0;
@@ -49,6 +99,13 @@ export class CheckpointManager {
       interval: 1,
       maxRecoveryAgeHours: 48,
       ...config,
+      // v6.23.0: resolve every quota field to a positive number NOW so the
+      // read path never does `undefined` arithmetic (T-7b/T-7c contract).
+      recoveryLimits: {
+        maxSessions: resolveLimit(config?.recoveryLimits?.maxSessions, DEFAULT_RECOVERY_LIMITS.maxSessions),
+        maxItemChars: resolveLimit(config?.recoveryLimits?.maxItemChars, DEFAULT_RECOVERY_LIMITS.maxItemChars),
+        maxTotalChars: resolveLimit(config?.recoveryLimits?.maxTotalChars, DEFAULT_RECOVERY_LIMITS.maxTotalChars),
+      },
     };
     this._logger = logger ?? defaultLogger;
   }
@@ -146,29 +203,75 @@ export class CheckpointManager {
       const allUnclosed = result?.sessions ?? [];
 
       // v5.11.3: Filter out the current session so it is not injected as its own recovery context.
-      const unclosed = currentSessionId
+      const notCurrent = currentSessionId
         ? allUnclosed.filter((s) => s.sessionId !== currentSessionId)
         : allUnclosed;
 
+      // v6.23.0 R-10 (dead-config resurrection, ruling R1: default 48h):
+      // a snapshot whose lastActiveAt is older than the TTL is treated as a
+      // leaked entry and dropped. Missing lastActiveAt => oldest => dropped.
+      const maxAgeMs = resolveLimit(this._config.maxRecoveryAgeHours, 48) * 3600_000;
+      const ttlCutoff = Date.now() - maxAgeMs;
+      let droppedByTtl = 0;
+      const inWindow: SessionSnapshot[] = [];
+      for (const s of notCurrent) {
+        if ((s.lastActiveAt ?? 0) < ttlCutoff) droppedByTtl++;
+        else inWindow.push(s);
+      }
+
+      // v6.23.0 A-1: newest-first, then take at most maxSessions. Sorting by
+      // the numeric lastActiveAt (live-verified number) — NOT the recap
+      // timestamp string bug (that is the separate claw-ctx-recap-timestamp ticket).
+      // re-resolve defensively (constructor already does; this keeps the read
+      // path total even if a caller mutated the config object)
+      const rawLimits = this._config.recoveryLimits;
+      const limits = {
+        maxSessions: resolveLimit(rawLimits?.maxSessions, DEFAULT_RECOVERY_LIMITS.maxSessions),
+        maxItemChars: resolveLimit(rawLimits?.maxItemChars, DEFAULT_RECOVERY_LIMITS.maxItemChars),
+        maxTotalChars: resolveLimit(rawLimits?.maxTotalChars, DEFAULT_RECOVERY_LIMITS.maxTotalChars),
+      };
+      const sorted = inWindow.slice().sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
+      const picked = sorted.slice(0, limits.maxSessions);
+      const droppedByQuota = Math.max(0, sorted.length - picked.length);
+
       this._logger.info("unclosed sessions found", {
-        count: unclosed.length,
+        count: inWindow.length,
         totalBeforeFilter: allUnclosed.length,
-        filteredOut: allUnclosed.length - unclosed.length,
+        filteredOut: allUnclosed.length - inWindow.length,
+        droppedByTtl,          // V-3 counter 1
+        droppedByQuota,        // V-3 counter 2
       });
 
-      if (unclosed.length === 0) {
-        this._logger.info("no unclosed sessions to recover");
+      if (picked.length === 0) {
+        this._logger.info("no unclosed sessions to recover", { droppedByTtl, droppedByQuota });
         return null;
       }
 
-      const ctx = unclosed
+      // per-block cap happens in formatRecovery; join, then a total-length cap
+      // that drops whole blocks at the "---" boundary so a session is never
+      // half-shown (整块进出).
+      let ctx = picked
         .map((s) => this.formatRecovery(s))
-        .join("\n\n---\n\n");
+        .join(RECOVERY_BLOCK_SEP);
+
+      let shownBlocks = picked.length;
+      if (ctx.length > limits.maxTotalChars) {
+        const budget = Math.max(0, limits.maxTotalChars - OMISSION_NOTE_RESERVE);
+        const cut = ctx.lastIndexOf(RECOVERY_BLOCK_SEP, budget);
+        const head = cut > 0 ? ctx.slice(0, cut) : ctx.slice(0, budget);
+        shownBlocks = cut > 0 ? head.split(RECOVERY_BLOCK_SEP).length : 1;
+        const omitted = picked.length - shownBlocks;
+        ctx = head + RECOVERY_BLOCK_SEP + `…(另有 ${omitted} 个未关闭会话未展示，配额 recoveryMaxTotalChars)`;
+      }
       this._pendingRecovery = ctx;
 
       this._logger.info("recovery context prepared", {
         length: ctx.length,
-        sessionCount: unclosed.length,
+        sessionCount: shownBlocks,
+        pickedCount: picked.length,
+        droppedByTtl,
+        droppedByQuota,
+        quotaTruncatedByTotal: ctx.length <= limits.maxTotalChars ? 0 : 1,
       });
 
       return ctx;
@@ -276,24 +379,29 @@ export class CheckpointManager {
   }
 
   private formatRecovery(s: SessionSnapshot): string {
+    // v6.23.0 R-9: field-level pre-caps keep any single decision/task from
+    // eating the whole block; the block-level cap then guarantees the limit.
+    const itemMax = resolveLimit(this._config.recoveryLimits?.maxItemChars, DEFAULT_RECOVERY_LIMITS.maxItemChars);
+    const fieldMax = Math.min(200, Math.max(40, itemMax));
+    const cap = (v: string): string => truncateAtBoundary(v, fieldMax);
     const lines: string[] = ["[Session Recovery]"];
     lines.push(`⚠️ Your previous session was interrupted unexpectedly.`);
     lines.push(`Here's where you left off:`);
     lines.push("");
-    lines.push(`**Topic**: ${s.currentTopic}`);
+    lines.push(`**Topic**: ${cap(s.currentTopic ?? "")}`);
     if (s.activeTask) {
-      lines.push(`**Active Task**: ${s.activeTask.description}`);
-      lines.push(`**Progress**: ${s.activeTask.progress}`);
+      lines.push(`**Active Task**: ${cap(s.activeTask.description ?? "")}`);
+      lines.push(`**Progress**: ${cap(s.activeTask.progress ?? "")}`);
     }
     if (s.recentDecisions.length) {
       lines.push("**Key Decisions**:");
-      s.recentDecisions.slice(0, 3).forEach((d) => lines.push(`- ${d}`));
+      s.recentDecisions.slice(0, 3).forEach((d) => lines.push(`- ${cap(d)}`));
     }
     if (s.pendingItems.length) {
       lines.push("**Pending Items**:");
-      s.pendingItems.slice(0, 5).forEach((p) => lines.push(`- ${p}`));
+      s.pendingItems.slice(0, 5).forEach((p) => lines.push(`- ${cap(p)}`));
     }
     lines.push(`**Last Active**: ${new Date(s.lastActiveAt).toISOString()}`);
-    return lines.join("\n");
+    return truncateAtBoundary(lines.join("\n"), itemMax);
   }
 }

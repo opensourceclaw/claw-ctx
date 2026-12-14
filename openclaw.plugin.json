@@ -1,6 +1,6 @@
 {
   "id": "claw-ctx",
-  "version": "6.22.0",
+  "version": "6.23.0",
   "kind": "context-engine",
   "name": "Claw Context Engine",
   "description": "Standalone Context Engine with claw-mem integration for OpenClaw",
@@ -83,6 +83,21 @@
         "items": { "type": "string" },
         "description": "SessionId prefixes quarantined from long-term memory: matching sessions write nothing and their stock records never rank in generic recall; [] opts back in (default: [\"internal-session-\"])",
         "default": ["internal-session-"]
+      },
+      "recoveryMaxSessions": {
+        "type": "number",
+        "description": "Max unclosed sessions injected as [Session Recovery], newest-first by lastActiveAt (default: 3; <=0 or NaN falls back to the default)",
+        "default": 3
+      },
+      "recoveryMaxItemChars": {
+        "type": "number",
+        "description": "Per-session recovery block character cap, truncated on word boundaries with a '… (truncated)' marker (default: 600)",
+        "default": 600
+      },
+      "recoveryMaxTotalChars": {
+        "type": "number",
+        "description": "Total [Session Recovery] injection character cap; overflow drops whole blocks and appends an omission note (default: 2000)",
+        "default": 2000
       }
     }
   },

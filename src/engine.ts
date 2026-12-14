@@ -88,7 +88,7 @@ import { AutoSessionController, type AutoSessionConfig } from "./auto-session.js
 import { SemanticCompressor, type CompressionResult } from "./semantic-compressor.js";
 import { LRUCache } from "./lru-cache.js";
 import { SessionResumeManager, type SessionResumeConfig, DEFAULT_SESSION_RESUME_CONFIG } from "./session-resume/mod.js";
-import { CheckpointManager } from "./session-resume/checkpoint.js";
+import { CheckpointManager, assertRecoveryWithinBounds, DEFAULT_RECOVERY_LIMITS } from "./session-resume/checkpoint.js";
 import { ContextAssembler, type AssemblyResult } from "./session-resume/context-assembler.js";
 import { HistoryLoader } from "./session-resume/history-loader.js";
 import { TaskTypeDetector } from "./adaptive/task-type-detector.js";
@@ -190,7 +190,13 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
    * session writes nothing (all three record classes) and its stock records
    * never rank in generic recall. `[]` opts every prefix back in.
    */
-  memoryExcludeSessionPrefixes?: string[] }
+  memoryExcludeSessionPrefixes?: string[];
+  /** v6.23.0 R-9 (A-1): max unclosed sessions injected as [Session Recovery] (default 3). */
+  recoveryMaxSessions?: number;
+  /** v6.23.0 R-9: per-session recovery block char cap, word-boundary truncated (default 600). */
+  recoveryMaxItemChars?: number;
+  /** v6.23.0 R-9: total [Session Recovery] injection char cap; overflow drops whole blocks (default 2000). */
+  recoveryMaxTotalChars?: number }
 
 // v6.21.0 — generic memory recall hygiene.
 //
@@ -623,7 +629,14 @@ export class ClawContextEngine {
     // v5.1.0: Checkpoint manager (feature detection — no-op if claw-mem < v6.27.0)
     this._checkpointManager = new CheckpointManager(
       this.manager as any,
-      { mode: "every_turn", maxRecoveryAgeHours: 48 },
+      { mode: "every_turn", maxRecoveryAgeHours: 48,
+        // v6.23.0 R-9: quotas travel to the production point; the checkpoint
+        // constructor resolves absent/invalid values to its own defaults.
+        recoveryLimits: {
+          maxSessions: config.recoveryMaxSessions,
+          maxItemChars: config.recoveryMaxItemChars,
+          maxTotalChars: config.recoveryMaxTotalChars,
+        } },
       () => this._sessionState,
     );
     // v5.16.0: Model-aware context optimizer
@@ -3412,13 +3425,32 @@ export class ClawContextEngine {
     };
   }
 
+  /**
+   * v6.23.0 A-4: the shared defense line. Quotas are enforced at production
+   * (checkpoint.getRecoveryContext); this only catches a recovery string that
+   * bypassed them. Returns the text to inject, or null to drop it — with an
+   * error log that always carries the MEASURED length (design §Q4).
+   */
+  private _recoveryOrDrop(recovery: string): string | null {
+    const totalLimit = typeof this.config.recoveryMaxTotalChars === "number" && this.config.recoveryMaxTotalChars > 0
+      ? this.config.recoveryMaxTotalChars
+      : DEFAULT_RECOVERY_LIMITS.maxTotalChars;
+    const bounds = assertRecoveryWithinBounds(recovery, totalLimit);
+    if (!bounds.ok) {
+      this.logger.error(`[claw-ctx] recovery injection dropped: length=${bounds.length} > recoveryMaxTotalChars=${totalLimit} — producer bypassed A-1 quotas`);
+      return null;
+    }
+    return recovery;
+  }
+
   /** v5.0.0: Inject session resume history into system prompt. */
   private _injectSessionResume(sys: string | undefined): string | undefined {
     // v5.1.0: Inject recovery context before session history
     if (this._checkpointManager) {
       const recovery = this._checkpointManager.consumeRecovery();
       if (recovery) {
-        sys = sys ? `${sys}\n\n${recovery}` : recovery;
+        const safe = this._recoveryOrDrop(recovery);
+        if (safe) sys = sys ? `${sys}\n\n${safe}` : safe;
       }
     }
 
@@ -3467,7 +3499,9 @@ export class ClawContextEngine {
     if (this._checkpointManager) {
       const recovery = this._checkpointManager.consumeRecovery();
       if (recovery) {
-        parts.push(`[Recovery Context]\n${this._sanitizeDynamicContent(recovery)}`);
+        // v6.23.0 A-4: same defense line as the other injection path.
+        const safe = this._recoveryOrDrop(recovery);
+        if (safe) parts.push(`[Recovery Context]\n${this._sanitizeDynamicContent(safe)}`);
       }
     }
 

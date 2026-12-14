@@ -12,6 +12,97 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.23.0] - 2026-12-14
+
+### Added
+
+- **Three recovery-injection quota keys** — `recoveryMaxSessions` (default 3),
+  `recoveryMaxItemChars` (default 600), `recoveryMaxTotalChars` (default 2000).
+  They bound the `[Session Recovery]` block produced by
+  `CheckpointManager.getRecoveryContext`. All three travel the full chain
+  (plugin schema → `index.ts` passthrough → `ClawCtxConfig` → CheckpointManager
+  limits), so a host-set value actually reaches the engine — the 6.22.0 DV-3
+  lesson applied pre-emptively. Any absent/`<=0`/`NaN` value falls back to the
+  default (never "unlimited").
+- **`assertRecoveryWithinBounds(text, max)`** (exported from `checkpoint.ts`) —
+  a shared defense line both injection paths call before inserting recovery.
+  Production already caps length (A-1); this exists so a FUTURE producer that
+  bypasses `getRecoveryContext` is dropped with an error log carrying the
+  measured length, instead of silently injecting.
+
+### Changed
+
+- **`[Session Recap]` may now be absent** — when a session has no readable
+  summary, the line is dropped entirely rather than filled with degraded
+  content (R-2: 宁无不可脏). This is a user-visible behavior change: a session
+  with zero summaries now shows no recap instead of a JSON blob.
+  **A missing recap line does not mean recovery failed** — the
+  `[Session Recovery]` checkpoint block still appears when an interrupted
+  session's snapshot exists (Vision design-review V-2 note).
+- **`maxRecoveryAgeHours` is now live** — declared since v5.x and passed in but
+  never read; `getRecoveryContext` now filters unclosed snapshots whose
+  `lastActiveAt` is older than it. Per design-review ruling R1 the DEFAULT IS
+  UNCHANGED (48h); only the wiring is new, so no behavior changes until a
+  session actually sits idle >48h.
+
+### Fixed
+
+- **Recap no longer surfaces raw `session_snapshot` JSON** — the primary search
+  used `search("session_summary", …)`, but claw-mem BM25 indexes ONLY content
+  and summary bodies never contain that literal, so the query returned 0 and the
+  fallback (query `"session"`) grabbed a `[session_snapshot]` record instead.
+  `parseRecap` then did `content.substring(0, 100)`, injecting raw JSON. Now
+  `RecapLoader` walks an ordered three-leg chain — `session_summary@10` →
+  `session@5` → `theme@50` (`QUERY_CHAIN` in `recap-loader.ts`) — taking
+  candidates from the first leg that yields any. Legs 1–2 are the legacy paths
+  (leg 2 is now summary-filtered, so snapshot blobs are screened out); leg 3 is
+  `"theme"`, the one token every summary contains and no snapshot does
+  (live-measured 50/50 summary hits, 17 for the target session). On the live
+  store legs 1–2 measure 0, so leg 3 carries the load. The fallback also only
+  accepts summary-tagged/summary-shaped records (R-1/R-3/R-8). (The chain order
+  is additionally pinned by `tests/session-resume/recap-loader.test.ts:149-150`,
+  which locks the first two calls with `toHaveBeenNthCalledWith`.)
+- **`parseRecap` refuses internal records** — a content prefix matching
+  `/^\[[a-z][a-z0-9_-]*\]/` (e.g. `[session_snapshot]`) or a bare
+  snapshot-shaped JSON (has `turnCount`, no `theme`) now returns `null`; the
+  `substring(0,100)` fallback is deleted (R-3). Callers skip a refused head and
+  take the next candidate, newest-first.
+- **Recovery injection is bounded** — was 15,838 chars across 42 unclosed
+  sessions; now ≤ `recoveryMaxSessions` blocks, each ≤ `recoveryMaxItemChars`
+  (word-boundary truncation with a `… (truncated)` marker), total ≤
+  `recoveryMaxTotalChars` (whole blocks dropped, never half-shown). Two info
+  counters `droppedByTtl` / `droppedByQuota` make the trimming observable (R-9).
+- **Unclosed set is bounded by lifecycle** — a host `session_end` hook (metadata
+  only, registered beside `before_reset`) calls `engine.closeSession`, so a
+  finished session stops appearing in `sessionGetUnclosed()`. `reason:"compaction"`
+  is skipped (that rotates the live window, it is not a termination). The TTL
+  backstop is mandatory, not optional, because the host shutdown drain budget is
+  2s shared across all sessions/handlers and can expire before close completes
+  (R-10).
+- **Zero-summary is logged, not silent** — when every recap query returns 0 for
+  a session, `load` emits a `warn` with the sessionId and a pointer to the
+  pending `latestByTag` fix, so a D-1-class regression cannot recur unnoticed.
+
+### Known Limitations
+
+- **`"theme"` recap lookup is still pool-bounded.** claw-mem's `getRecent(500)`
+  cuts before filtering, so a session older than ~3 days may still return no
+  summary even though one exists. The root fix is `latestByTag(tag, {sessionId})`
+  in claw-mem — ticket `claw-mem/inbox/inbox-code/task-clawmem-latestbytag-query-20261213.md`.
+- **Default TTL is 48h (unchanged).** (tracked: `inbox/inbox-operate/task-ops-clawctx-ttl-default-decision-20261214.md`) Up to 2 days of stale unclosed sessions
+  can still be carried before the read-side filter drops them; a `session_end`
+  dispatch missed during a >2s shutdown drain falls back to this TTL, not to
+  immediate removal.
+- **Existing unclosed sessions are not cleaned up.** (tracked: `inbox/inbox-operate/task-ops-clawctx-legacy-unclosed-cleanup-20261214.md`) R-10 stops NEW accumulation
+  (and the 48h TTL hides the old ones); the ~41 historical entries are not
+  deleted or migrated — a one-time cleanup is an ops action, not this release.
+- **Stock summaries can contain echoes of the old bug.** (tracked: `inbox/inbox-operate/task-ops-clawctx-stock-summary-echo-cleanup-20261214.md`) Existing
+  `session_summary` records may have `pendingTasks` entries like
+  `- Next: Continue the conversation` — those were written by the pre-6.23.0
+  recap path echoing its own output back into summaries. The new code fetches
+  those records correctly; their *content* still repeats. Cleaning the stock
+  data is a separate operational task, not part of this release.
+
 ## [6.22.0] - 2026-12-13
 
 ### Added

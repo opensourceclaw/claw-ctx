@@ -246,7 +246,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     } else {
       api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
     }
-    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number; memoryExcludeSessionPrefixes?: string[] } = {
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number; memoryExcludeSessionPrefixes?: string[]; recoveryMaxSessions?: number; recoveryMaxItemChars?: number; recoveryMaxTotalChars?: number } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
@@ -265,6 +265,15 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
       // v6.22.0 DV-3: internal-session quarantine key (absent ⇒ engine defaults)
       memoryExcludeSessionPrefixes: Array.isArray(pluginConfig.memoryExcludeSessionPrefixes)
         ? (pluginConfig.memoryExcludeSessionPrefixes as unknown[]).filter((t): t is string => typeof t === "string") : undefined,
+      // v6.23.0 R-9: recovery injection quotas (absent/invalid ⇒ checkpoint defaults).
+      // Full-chain by construction — the DV-3 lesson (schema key without this
+      // passthrough = silently ignored) is asserted by T-7 in recovery-bounds.
+      recoveryMaxSessions: typeof pluginConfig.recoveryMaxSessions === "number"
+        ? (pluginConfig.recoveryMaxSessions as number) : undefined,
+      recoveryMaxItemChars: typeof pluginConfig.recoveryMaxItemChars === "number"
+        ? (pluginConfig.recoveryMaxItemChars as number) : undefined,
+      recoveryMaxTotalChars: typeof pluginConfig.recoveryMaxTotalChars === "number"
+        ? (pluginConfig.recoveryMaxTotalChars as number) : undefined,
     };
 
     const instanceId = `ctx-${Math.random().toString(36).slice(2, 8)}`;
@@ -319,6 +328,43 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
           }
         } catch (e) {
           api.logger.warn("[claw-ctx] before_reset handoff failed (non-blocking):", e);
+        }
+      });
+    }
+
+    // v6.23.0 R-10: bounded unclosed-set via the host's metadata-only
+    // session_end hook (openclaw docs/plugins/hooks.md:133, reference.md:211:
+    // reason ∈ new|reset|idle|daily|compaction|deleted|shutdown|restart|unknown;
+    // shutdown/restart come from the Gateway finalizer). closeSession is
+    // store-level idempotent; the read-side TTL in getRecoveryContext stays as
+    // the mandatory backstop because the shutdown drain budget is 2s shared
+    // (reference.md:244) and can expire before every handler settles.
+    if (typeof (api as any).on === "function") {
+      (api as any).on("session_end", async (event: any, ctx: any) => {
+        try {
+          const reason = typeof event?.reason === "string" ? event.reason : "unknown";
+          // Compaction rotates the live window; the engine re-snapshots right
+          // after it (post-compact checkpoint), so closing here would race a
+          // session that is very much alive. Everything else terminates.
+          if (reason === "compaction") return;
+          const sid = typeof event?.sessionId === "string" ? event.sessionId
+            : typeof ctx?.sessionId === "string" ? ctx.sessionId : "";
+          if (!sid) return; // never guess a session identity
+          const engine = shared.engine;
+          if (!engine) {
+            api.logger.info(
+              `[claw-ctx] session_end skipped: no engine instance (reason=${reason}, hook=${instanceId})`,
+            );
+            return;
+          }
+          await engine.closeSession(sid);
+          api.logger.info(
+            `[claw-ctx] session_end closed recovery entry ${sid} (reason=${reason}, hook=${instanceId})`,
+          );
+        } catch (e) {
+          // must never throw into the host's bounded drain — the TTL backstop
+          // filters whatever this missed.
+          api.logger.warn("[claw-ctx] session_end close failed (non-blocking, TTL backstop applies):", e);
         }
       });
     }

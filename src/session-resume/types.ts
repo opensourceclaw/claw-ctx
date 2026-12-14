@@ -126,7 +126,20 @@ export interface SessionSnapshot {
 export interface CheckpointConfig {
   mode: "every_turn" | "every_n_turns" | "disabled";
   interval: number;
+  /**
+   * v6.23.0 (R-10): NOW LIVE — since 6.23.0 getRecoveryContext filters
+   * unclosed snapshots whose lastActiveAt is older than this. Declared in
+   * v5.x but never read until now (design-review ruling R1: default stays 48).
+   */
   maxRecoveryAgeHours: number;
+  /** v6.23.0 (A-1/R-9): injection quota for the recovery block. Partial is
+   * allowed; each absent/invalid field falls back to the checkpoint default
+   * (3 / 600 / 2000). Set by engine.ts from ClawCtxConfig.recoveryMax*. */
+  recoveryLimits?: {
+    maxSessions?: number;
+    maxItemChars?: number;
+    maxTotalChars?: number;
+  };
 }
 
 export interface HistoryLoadResult {
