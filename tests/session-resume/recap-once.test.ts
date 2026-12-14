@@ -173,4 +173,49 @@ describe("recap one-shot semantics (v6.20.2)", () => {
     await engine.bootstrap({ sessionId: "session-recap-once", sessionFile: "/tmp/x.jsonl" });
     expect(await additionOf(engine)).not.toContain(RECAP_MARKER);
   });
+
+  // ── v6.23.0 append (recovery-bounds impl ticket, recap-once 仅追加) ──
+  // R-7 §3: the one-shot semantics must survive the recap-provenance query
+  // change. This fixture mimics the LIVE store (summary reachable ONLY via the
+  // "theme" query, never via "session_summary"), so on e5bf19c the loader
+  // finds nothing and the first-turn injection assertion is RED; after the
+  // change it is green AND still strictly one-shot.
+  it("S-6 (v6.23.0): recap reachable only via the theme query still injects exactly once", async () => {
+    const themeManager = {
+      injectConstitution: vi.fn(),
+      store: vi.fn().mockResolvedValue({}),
+      search: vi.fn(async (query: string) => {
+        if (query === "theme") {
+          return [{
+            content: JSON.stringify({
+              theme: "Bounds recap",
+              pendingTasks: ["Close the receipt"],
+              timestamp: 1721660000000,
+              sessionId: "session-recap-once",
+            }),
+            score: 0.9,
+            timestamp: 1721660000000,
+            tags: ["session_summary", "continuity"],
+            metadata: { session_id: "session-recap-once" },
+          }];
+        }
+        return [{ content: "a memory hit", score: 0.9 }];
+      }),
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claw-ctx-recap-s6-"));
+    const engine = new ClawContextEngine(
+      { workspaceDir: dir, sessionResume: { injectMode: "recap" } },
+      mockLogger(),
+      themeManager as any,
+    );
+    await engine.bootstrap({ sessionId: "session-recap-once", sessionFile: "/tmp/s6.jsonl" });
+
+    const first = await additionOf(engine);
+    expect(first).toContain(RECAP_MARKER); // theme-query path finds the recap
+    expect(first).toContain("Bounds recap");
+
+    const second = await additionOf(engine);
+    expect(second).not.toContain(RECAP_MARKER); // one-shot untouched by 6.23.0
+    expect(second).toContain("a memory hit");
+  });
 });
