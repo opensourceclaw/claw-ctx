@@ -9,12 +9,48 @@
  * — proves closeSession actually removes the session from the unclosed set).
  */
 import { describe, it, expect, vi } from "vitest";
+import { createRequire } from "node:module";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { CheckpointManager, assertRecoveryWithinBounds } from "../../src/session-resume/checkpoint.js";
 import { ClawContextEngine } from "../../src/engine";
 import plugin from "../../src/index.js";
+
+/**
+ * T-8b needs a REAL claw-mem store: it proves `closeSession` actually removes the
+ * session from `sessionGetUnclosed()`. When claw-mem is absent (CI installs only
+ * this package's deps), `engine.ts` substitutes a mock whose `sessionSnapshot`
+ * returns `{stored:false}` — the assertion would fail for lack of a store, not
+ * because the code is wrong.
+ *
+ * So the gate is an explicit skip, never a silent pass: `describe.skipIf` makes
+ * vitest report it as skipped, which is visible in the summary. The mock-level
+ * coverage for R-10 stays in T-8/T-8c above, which run everywhere.
+ */
+const _require = createRequire(import.meta.url);
+let hasRealClawMem = false;
+try {
+  _require("claw-mem");
+  hasRealClawMem = true;
+} catch {
+  try {
+    // NOTE: three levels, not two. This file lives at tests/session-resume/, so
+    // "../../claw-mem" would resolve to <repo>/claw-mem (does not exist) and the
+    // guard would report "unavailable" even on a tree that has claw-mem as a
+    // sibling checkout — a silent false skip that hides the only T-8b evidence.
+    _require("../../../claw-mem/dist/src/memory_manager.js");
+    hasRealClawMem = true;
+  } catch {
+    hasRealClawMem = false;
+  }
+}
+if (!hasRealClawMem && process.env.CI !== "true") {
+  console.warn(
+    "[recovery-bounds] real claw-mem not resolvable from tests/session-resume/ " +
+    "(../../../claw-mem/dist/src/memory_manager.js); T-8b will be reported as skipped.",
+  );
+}
 
 const silentLogger: any = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -224,7 +260,7 @@ describe("session_end closes the recovery entry (v6.23.0 R-10)", () => {
     await expect(Promise.resolve(handlers.session_end({ reason: "idle", sessionId: "ex" }, {}))).resolves.toBeUndefined();
   });
 
-  it("T-8b (behavior evidence): real claw-mem — closeSession removes the session from the unclosed set", async () => {
+  it.skipIf(!hasRealClawMem)("T-8b (behavior evidence): real claw-mem — closeSession removes the session from the unclosed set", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claw-ctx-rb-live-"));
     const engine: any = new ClawContextEngine({ workspaceDir: dir, sessionResume: false }, silentLogger, undefined);
     const mgr = engine.manager;
