@@ -45,8 +45,10 @@ function run(args: string[], project: string): { code: number; out: string } {
 }
 
 function git(dir: string, args: string[]): string {
+  // trim: consumers feed results back as object names (commit-tree <tree>);
+  // a trailing newline is an "invalid object name" (found by T-6).
   return execFileSync("git", ["-c", "user.email=test@local", "-c", "user.name=seat-audit-fixture", ...args],
-    { cwd: dir, encoding: "utf-8" });
+    { cwd: dir, encoding: "utf-8" }).trim();
 }
 
 /** temp project: git repo with one empty commit for a stable HEAD */
@@ -125,12 +127,29 @@ describe("seat-audit --verify-l2 (release gate, must never fail open)", () => {
     expect(r.out).toContain("missing/blank fields: verdict");
   });
 
-  it("T-6: signedAgainstCommit not an ancestor → exit 1", () => {
+  it("T-6: signedAgainstCommit unrelated commit → exit 1, NOT-ancestor message", () => {
+    const dir = mkProject();
+    // F-REL-1 classification made the old all-zeros fixture land on the
+    // exit-128 "cannot resolve" path; a REAL-but-unrelated object (commit-tree)
+    // is what the exit-1 ancestry verdict needs. Commit a real file first —
+    // the empty commit's tree (4b825dc…) is not a materialized object.
+    fs.writeFileSync(path.join(dir, "seed.txt"), "seed\n");
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-qm", "seed tree"]);
+    const tree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+    const unrelated = git(dir, ["commit-tree", tree, "-m", "unrelated"]);
+    writeSig(dir, "1.0.0", { signedAgainstCommit: unrelated });
+    const r = run(["--verify-l2", "1.0.0"], dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("NOT an ancestor of HEAD");
+  });
+
+  it("T-6b: unresolvable commit (zeros) → exit 1 with the shallow/128-class message", () => {
     const dir = mkProject();
     writeSig(dir, "1.0.0", { signedAgainstCommit: "0".repeat(40) });
     const r = run(["--verify-l2", "1.0.0"], dir);
     expect(r.code).toBe(1);
-    expect(r.out).toContain("NOT an ancestor of HEAD");
+    expect(r.out).toContain("cannot be resolved in this checkout (git exit 128)");
   });
 
   it("T-6b: unsupported sigVersion → exit 1 (forward-compat gate)", () => {

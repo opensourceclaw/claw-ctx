@@ -414,7 +414,20 @@ if (VERIFY_L2 !== null) {
     try {
       execFileSync("git", ["merge-base", "--is-ancestor", fields.signedAgainstCommit, "HEAD"], { cwd: PROJECT, stdio: "pipe" });
       console.log(`[l2] OK signedAgainstCommit ${fields.signedAgainstCommit.slice(0, 12)}… is an ancestor of HEAD`);
-    } catch { fatal.push(`signedAgainstCommit ${fields.signedAgainstCommit.slice(0, 12)}… is NOT an ancestor of HEAD — signature from an unmerged branch or stale HEAD`); }
+    } catch (e) {
+      // F-REL-1: git exit codes carry DIFFERENT meanings and must not share one
+      // message. A shallow checkout (unresolvable object, exit 128) previously
+      // reported "unmerged branch or stale HEAD" — sending the investigation
+      // after the signature instead of after the checkout.
+      const code = typeof e?.status === "number" ? e.status : undefined;
+      if (code === 1) {
+        fatal.push(`signedAgainstCommit ${fields.signedAgainstCommit.slice(0, 12)}… is NOT an ancestor of HEAD — signature from an unmerged branch or stale HEAD`);
+      } else if (code === 128) {
+        fatal.push(`signedAgainstCommit ${fields.signedAgainstCommit.slice(0, 12)}… cannot be resolved in this checkout (git exit 128) — the checkout is probably shallow; this check requires fetch-depth: 0`);
+      } else {
+        fatal.push(`signedAgainstCommit ancestry check failed with unexpected status ${code ?? "unknown"} (git error)`);
+      }
+    }
   }
   // C-2 visibility, never silence:
   console.log("[l2] NOTE: report integrity verified locally only (L1); reportSha256 recorded, not recomputable from the commit surface.");
