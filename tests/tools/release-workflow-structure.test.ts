@@ -23,7 +23,8 @@ import { parse } from "yaml";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WF = path.join(REPO, ".github", "workflows", "release.yml");
 
-interface Job { needs?: string; steps?: Array<{ run?: string; if?: string }> }
+interface Step { run?: string; if?: string; uses?: string; with?: Record<string, unknown> }
+interface Job { needs?: string; steps?: Step[] }
 interface Doc { on?: Record<string, unknown>; jobs?: Record<string, Job> }
 
 /** returns the list of structural violations for a workflow text */
@@ -41,6 +42,13 @@ export function workflowViolations(text: string): string[] {
   if (on.push?.tags?.join(",") !== "v*") errs.push(`push tags entry broken: ${JSON.stringify(on.push?.tags)}`);
   const gc = (jobs.guard?.steps ?? []).map((s) => s.run ?? "").join(" ");
   if (!gc.includes("--verify-l2")) errs.push("guard does not invoke --verify-l2");
+  // F-REL-1 W-1: guard's OWN checkout must be full-depth — release-tag also has
+  // fetch-depth: 0, so a file-wide presence check would pass while guard stays
+  // shallow (the exact false-green this test exists to prevent).
+  const gCheckout = (jobs.guard?.steps ?? []).find((s) => (s.uses ?? "").includes("actions/checkout"));
+  if (!gCheckout || gCheckout.with?.["fetch-depth"] !== 0) {
+    errs.push("guard checkout missing fetch-depth: 0 (ancestry check needs full history)");
+  }
   const rc = (rt?.steps ?? []).map((s) => s.run ?? "").join(" ");
   if (!rc.includes("git tag -a")) errs.push("tag creation not same-run");
   if (!rc.includes("steps.v.outputs.tag")) errs.push("resolved tag output unused");
@@ -71,7 +79,20 @@ describe("release.yml structural guards", () => {
   });
 
   it("reverse: dropping --verify-l2 from guard breaks the checker", () => {
-    const errs = workflowViolations(src.replace("--verify-l2", "--nope"));
+    // replaceAll: F-REL-1's explanatory comments also carry the token; a
+    // single replace would deface prose and leave the real run intact.
+    const errs = workflowViolations(src.replaceAll("--verify-l2", "--nope"));
     expect(errs).toContain("guard does not invoke --verify-l2");
+  });
+
+  // F-REL-1 W-2: delete ONLY guard's fetch-depth (first occurrence — guard
+  // precedes release-tag in the file). release-tag keeps its fetch-depth: 0,
+  // so a checker that merely greps the file would still pass. This must not.
+  it("reverse: deleting guard's fetch-depth (release-tag's left intact) fails the checker", () => {
+    const mangled = src.replace(/^ {10}fetch-depth: 0\n/m, "");
+    expect(mangled).not.toBe(src);                       // something was removed
+    expect(mangled).toContain("fetch-depth: 0");         // release-tag's copy survives
+    const errs = workflowViolations(mangled);
+    expect(errs.some((e) => e.startsWith("guard checkout missing fetch-depth"))).toBe(true);
   });
 });
