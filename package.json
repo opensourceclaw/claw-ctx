@@ -1,6 +1,6 @@
 {
   "name": "@opensourceclaw/claw-ctx",
-  "version": "6.23.0",
+  "version": "6.23.1",
   "description": "Context Engine for OpenClaw with C2 gating, RL injection, governance, cross-domain, and CI/CD signals — standalone TypeScript plugin",
   "main": "dist/index.js",
   "type": "module",
@@ -48,11 +48,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "docs": "typedoc"
+    "docs": "typedoc",
+    "seat-audit": "node scripts/audit-seat-execution.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-agent-core": "^0.84.2",
-    "@sinclair/typebox": "^0.34.52",
     "@types/node": "^20.0.0",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.4",
@@ -70,6 +70,7 @@
   "author": "Peter Cheng",
   "license": "Apache-2.0",
   "dependencies": {
+    "@sinclair/typebox": "^0.34.52",
     "js-tiktoken": "^1.0.21"
   },
   "peerDependencies": {

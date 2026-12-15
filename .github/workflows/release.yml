@@ -1,6 +1,27 @@
 name: Release
 
+# Two entries, ONE run (design: task-friday-clawctx-release-seat-barrier, §三A):
+#   workflow_dispatch  — the supported way to cut a release: Edith (ReleaseAgent)
+#                        runs `npm run seat-audit -- --release-precheck <ver>`
+#                        locally (CI cannot see gitignored .devclaw reports), then
+#                        dispatches with version=<ver> (no leading v).
+#   push tags v*       — kept as the re-run/backstop entry. With the current
+#                        `protect-release-tags` ruleset (creation+update, bypass
+#                        EMPTY) nobody can push a tag, so this path is inert by
+#                        design until Peter approves the GitHub App bypass.
+#                        DO NOT delete it — it becomes live again with the App.
+#
+# Why tagging must happen INSIDE this workflow: a tag push created with
+# GITHUB_TOKEN does NOT re-trigger workflows (GitHub suppresses recursion),
+# so a separate tag-then-publish pipeline would strand unpublished tags.
+
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 6.23.1 (no leading v)'
+        required: true
+        type: string
   push:
     tags: ['v*']
 
@@ -9,12 +30,102 @@ permissions:
   packages: write
 
 jobs:
-  # CX-16: renamed so the required context `release` maps to ci.yml's
-  # main-push job (see docs/audits/stage-gate-defense-in-depth.md)
-  release-tag:
+  # Seat barrier: before 2026-12-14 nothing machine-checked WHO performed a
+  # release — GitHubReleaseGate only required a report file to exist, so the
+  # ArchitectAgent seat could ship v6.23.0 silently. This job fails the run
+  # unless the release surface is consistent AND a ReleaseAgent signature
+  # (release-signatures/v<ver>.md, COMMITTED by design — .devclaw reports are
+  # gitignored and were the blind spot) verifies on the commit surface: real
+  # notesSha256 recomputation + commit ancestry. Fail-closed everywhere;
+  # the L1-only boundary for the report hash is logged, never faked.
+  guard:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # dispatch runs against the branch being released; push runs against
+          # the tag. Explicit event_name (not input-truthiness) so a literal
+          # version "0" cannot flip branches.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+      - name: Resolve version
+        id: v
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          case "$V" in
+            v*) V="${V#v}" ;;
+          esac
+          if ! printf '%s' "$V" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "FATAL: version '$V' is not semver (strip any leading v)"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "resolved version: $V"
+      - name: Release notes present + CJK preflight
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          test -f "release-notes/v${V}.md" || { echo "FATAL: missing release-notes/v${V}.md"; exit 1; }
+          node scripts/check-release-cjk.mjs --file "release-notes/v${V}.md"
+      - name: Version consistency across the release surface
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          P=$(node -p "require('./package.json').version")
+          M=$(node -p "require('./openclaw.plugin.json').version")
+          [ "$P" = "$V" ] || { echo "FATAL: package.json=$P != $V"; exit 1; }
+          [ "$M" = "$V" ] || { echo "FATAL: openclaw.plugin.json=$M != $V"; exit 1; }
+      - name: Verify release signature (L2 — commit-surface only)
+        # Replaces the earlier "seat report must be in the checkout" step, which
+        # could never pass because seat reports live under gitignored .devclaw.
+        # release-signatures/v<ver>.md is COMMITTED (design R-1), so CI verifies:
+        # structure, Seat, version match, REAL notesSha256 recomputation, and
+        # signedAgainstCommit ancestry — and logs the L1-only boundary for the
+        # report hash instead of pretending to verify it (C-2).
+        run: node scripts/audit-seat-execution.mjs --verify-l2 "${{ steps.v.outputs.version }}"
+      - name: Seat audit over whatever reports are visible (defense-in-depth)
+        # On a clean CI checkout there is no devclaw checkout and no .devclaw/,
+        # so this step reports "nothing to compare" and exits 0. It only becomes
+        # a real comparison where seat reports are committed. It must never block
+        # a release on its own — the blocking check is --verify-l2 above.
+        # (F-E2E-1: the old comment claimed no-op while the script actually
+        # exited 2, deadlocking the release chain; now the script degrades
+        # honestly with printed lines — no error-swallowing step flag is used.)
+        run: node scripts/audit-seat-execution.mjs --strict --project .
+
+  # CX-16: job name maps the required `release` context to ci.yml's main-push.
+  release-tag:
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+          fetch-depth: 0
+      - name: Resolve version
+        id: v
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          V="${V#v}"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+      - name: Create and push the annotated tag (dispatch path only)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          TAG="${{ steps.v.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "tag $TAG exists; nothing to create"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -F "release-notes/${{ steps.v.outputs.version }}.md" \
+            || git tag -a "$TAG" -m "claw-ctx $TAG"
+          git push origin "refs/tags/$TAG"
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -27,11 +138,11 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # CX-15 + family rule (devclaw/docs/protocol/UNIFIED-RELEASE-PROCESS.md):
-      # idempotent create-if-absent by full list lookup + post-verify.
-      # Release notes are hand-written English via --notes-file; a missing
-      # release-notes/<tag>.md is FATAL (no --generate-notes fallback), and the
-      # script CJK-gates the landed title+body before reporting success.
-      - run: sh scripts/release-idempotency.sh "${{ github.ref_name }}"
+      # CX-15 + family rule (devclaw UNIFIED-RELEASE-PROCESS): idempotent
+      # create-if-absent with post-verify; notes file mandatory (no
+      # --generate-notes); CJK-gated before success.
+      # NOTE: must receive the RESOLVED tag — under workflow_dispatch
+      # github.ref_name is the BRANCH name (ticket §三A.4).
+      - run: sh scripts/release-idempotency.sh "${{ steps.v.outputs.tag }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
