@@ -47,6 +47,10 @@ jobs:
           # the tag. Explicit event_name (not input-truthiness) so a literal
           # version "0" cannot flip branches.
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+          # F-REL-1: ancestry check in --verify-l2 must resolve signedAgainstCommit
+          # locally; the default depth-1 clone made merge-base exit 128 and the
+          # release chain was rejected with a MISLEADING "unmerged branch" message.
+          fetch-depth: 0
       - name: Resolve version
         id: v
         run: |
