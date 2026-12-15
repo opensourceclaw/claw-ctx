@@ -12,6 +12,51 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.23.1] - 2026-12-15
+
+### Changed
+
+- **CI/release governance only — no plugin behavior change.** The published npm
+  artifact of 6.23.1 is functionally identical to 6.23.0: nothing under `dist/`
+  changed, and the only packaged delta is the version string itself
+  (verified via `npm pack --dry-run` file list).
+
+### Added
+
+- **Release seat barrier in the workflow** — `release.yml` gains a
+  `workflow_dispatch` entry with a `guard` job that runs before any build or
+  publish: version-consistency checks, CJK-gated release notes, and the
+  L2 commit-surface verification of a ReleaseAgent signature
+  (`release-signatures/v<ver>.md`, structure, seat, version, **recomputed**
+  notes hash, ancestry of `signedAgainstCommit`). Tags created inside the
+  same run; the `push: tags` entry is retained for when the tag-creation
+  bypass decision lands.
+- **`scripts/audit-seat-execution.mjs`** (repo tooling, NOT part of the npm
+  package) — seat/executor auditing (`--strict` canonical mode), the L1
+  local pre-dispatch gate (`--release-precheck`), signature generation
+  (`--sign`, seat-report-gated, atomic, idempotent, R-2 content-blacklisted),
+  L2 verification (`--verify-l2`), and commit-receipt visibility
+  (`--tickets`). Default mode is advisory (exit 0) by design; strict is opt-in.
+- The `npm run seat-audit` script alias.
+
+### Fixed
+
+- **Fixed a latent install-time failure present since 6.15.1.** `@sinclair/typebox`
+  was used at runtime (tool-schema construction in `src/index.ts`) but declared
+  only under `devDependencies`, so a clean `npm install` of the published package
+  produced `ERR_MODULE_NOT_FOUND: @sinclair/typebox` on `require`. Declared it as
+  a runtime dependency. No `dist/` behavior change; the packaged file set is
+  unchanged (229 files) because the dependency is resolved by the consumer's
+  install, not vendored.
+
+### Known Limitations
+
+Same as 6.23.0 — see the `[6.23.0]` section above; nothing in this release
+changes them. Governance note: signatures bind content by hash at signing time;
+CI verifies the release-notes hash and commit ancestry, while report-content
+integrity is verified locally only (L1). The mechanism is an audit-trail record,
+not a cryptographic guarantee against a same-machine actor.
+
 ## [6.23.0] - 2026-12-14
 
 ### Added
