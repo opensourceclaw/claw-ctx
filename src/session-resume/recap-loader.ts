@@ -20,6 +20,11 @@
 
 import type { Recap, RecapLoadResult } from "./types.js";
 import { RecapFormatter } from "./recap-formatter.js";
+import {
+  classifyInternalRecord,
+  hasResetHandoffTag,
+  isResetHandoffSummaryContent,
+} from "../internal-record.js";
 
 // Minimal MemoryManager interface for recap loading
 // v5.8.1: Uses bridge-compatible search signature: (query, memoryType, limit)
@@ -61,12 +66,6 @@ const defaultLogger: RecapLogger = {
 // store. A leg that yields candidates short-circuits the rest.
 const QUERY_CHAIN: Array<[string, number]> = [["session_summary", 10], ["session", 5], ["theme", 50]];
 const SUMMARY_TAGS = ["session_summary", "continuity"];
-// R-1 prefix guard: internal serialized records start with a lowercase
-// bracketed token (`[session_snapshot]`, `[pre-compact]`, `[subagent]`,
-// future `[raw-*]`). User text that merely starts with `[` (measured:
-// `[Other files` ×16, `[the moved paragraph verbatim]` ×1) is uppercase or
-// contains spaces — this shape deliberately does NOT match it.
-const INTERNAL_PREFIX_RE = /^\[[a-z][a-z0-9_-]*\]/;
 
 /** Three-spelling session match — live store carries all of them (verdict §一). */
 function sameSessionRecord(r: any, sessionId: string): boolean {
@@ -81,20 +80,44 @@ function sameSessionRecord(r: any, sessionId: string): boolean {
  * record with other tags (snapshot/raw) is rejected outright; untagged records
  * (legacy hosts, test fixtures) pass only when their content is summary-shaped
  * JSON — object, has a summary key, and is NOT snapshot-shaped.
+ *
+ * v6.24.0: internal-record classification is delegated to the shared
+ * `internal-record.ts` classifier (single source with the relevant-injection
+ * screen); the ordered reserved-token list is authoritative for the recap path.
+ *
+ * CR-1: reset-handoff summaries (tagged + summary keys + derivedBy
+ * "reset-handoff") stay readable here even though the shared classifier
+ * returns "derived" for them and the generic recall screen keeps refusing them.
+ * CR-4: when the bounded head probe in the classifier misses (keys past
+ * padding), the untagged branch does a full JSON parse to accept valid recaps;
+ * the hot recall path keeps the bounded probe.
  */
 function isSummaryCandidate(r: any): boolean {
   const content = typeof r?.content === "string" ? r.content : "";
   if (!content) return false;
-  if (INTERNAL_PREFIX_RE.test(content)) return false;
+  // CR-1: readable handoff summary — tag + summary keys + reset-handoff marker.
+  if (content.includes('"reset-handoff"') && isResetHandoffSummaryContent(content) && hasResetHandoffTag(r)) {
+    return true;
+  }
+  const kind = classifyInternalRecord(r);
+  if (kind !== null && kind !== "summary") return false; // snapshot / pre-compact / subagent / derived
   const tags = Array.isArray(r?.tags) ? r.tags : null;
   if (tags) return tags.some((t: unknown) => t === "session_summary" || t === "continuity");
   // untagged: the pre-v5.11 textual summary format is readable when it carries
   // its own marker (back-compat contract pinned by recap-loader.test v5.11.4).
   if (!content.trimStart().startsWith("{")) return /Session Recap:\s*\S/i.test(content);
+  if (kind === "summary") return true;
+  // CR-4: bounded head probe missed (keys past padding) — full-parse fallback
+  // for the recap reader only.
+  return isJsonSummaryContent(content);
+}
+
+/** Full JSON parse fallback for the recap reader (CR-4; untagged branch only). */
+function isJsonSummaryContent(content: string): boolean {
   try {
     const obj = JSON.parse(content) as Record<string, unknown>;
-    if (!obj || typeof obj !== "object") return false;
-    if (typeof obj.turnCount === "number" && !("theme" in obj)) return false; // snapshot shape
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+    if (typeof (obj as any).turnCount === "number" && !("theme" in obj)) return false; // snapshot shape
     return "theme" in obj || "pendingTasks" in obj || "keyPoints" in obj;
   } catch {
     return false;
@@ -271,7 +294,12 @@ export class RecapLoader {
     // interface — the prefix is checked before any parsing, and a
     // snapshot-shaped JSON body is refused even when it parses fine.
     if (typeof content !== "string" || !content.trim()) return { recap: null };
-    if (INTERNAL_PREFIX_RE.test(content)) return { recap: null };
+    // v6.24.0: shared classifier refuses snapshot / pre-compact / subagent /
+    // derived bodies (and still lets JSON + legacy textual summaries through).
+    // CR-1: reset-handoff summaries stay readable on the recap path.
+    const kind = classifyInternalRecord({ content });
+    const resetHandoff = kind !== null && kind !== "summary" && isResetHandoffSummaryContent(content);
+    if (kind !== null && kind !== "summary" && !resetHandoff) return { recap: null };
 
     // v5.11.4: Try JSON first (current SummaryGenerator format)
     try {
