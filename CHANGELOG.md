@@ -12,6 +12,48 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.24.0] - 2026-12-23
+
+### Added
+
+- **Relevant-information internal-record filter** — new shared classifier
+  `src/internal-record.ts` (content prefix guard + JSON shape checks + `derivedBy`
+  markers) used by both the recap path (`src/session-resume/recap-loader.ts`) and the
+  relevant-injection path (`src/engine.ts` `assemble()`). `session_snapshot`,
+  `pre-compact`, `subagent` and other derived records are dropped unconditionally from
+  relevant-information candidates; JSON-shape `session_summary` records collapse to the
+  **newest per session** (tag-governed eligibility, deterministic candidate-order
+  tie-break); legacy textual summaries stay outside the collapse and fall through to
+  content-hash dedup only (review ruling 2 / V-2).
+- **Tests** — `tests/memory-relevant-internal-filter.test.ts` (10 tests): 3-snapshot
+  one-epoch fixture + 2 JSON summaries + legacy text + ordinary pair; lying-tag both
+  directions; per-session independence; determinism; drop-count debug log; recap
+  behavior unchanged.
+
+### Changed
+
+- **Classifier order — shape is authoritative (V-1)**: content prefix → JSON shape →
+  tag hints → legacy text. This supersedes the numbered checklist in
+  `docs/design/claw-ctx-relevant-internal-filter.md` §4.1 (drafting error; the Notes
+  order governs — Vision review finding V-1, see
+  `inbox/inbox-code-review/pipeline-20261223-ctxfilter.md`). Design doc history is not
+  rewritten.
+- **Bounded parse (C1)**: JSON-shape probing is gated by a cheap `{` + 1024-char head
+  regex so the hot recall path never full-parses ordinary candidate bodies.
+- **Measured recall-path overhead**: ~+0.10 ms avg (+16–18%) and p95 +0.16 ms on a
+  1000-candidate fixture (60 runs, warmup 10, cache-busting prompts; baseline HEAD built
+  in a temp worktree).
+
+### Notes / References
+
+- Design: `docs/design/claw-ctx-relevant-internal-filter.md`
+- Design review (dual APPROVED): `inbox/inbox-design-review/jarvis-design-review-claw-ctx-relevant-filter-APPROVED-20261223.md`,
+  `inbox/inbox-design-review/receipt-vision-design-review-relevant-internal-filter-20261223.md`
+- Code review (APPROVED): `inbox/inbox-code-review/pipeline-20261223-ctxfilter.md`
+- Task: `inbox/inbox-code/task-jarvis-ctx-impl-relevant-filter-20261223.md`
+- Scope boundary: no checkpoint/recovery read-path change, no plugin config surface or
+  `memoryExcludeTags` default change, no claw-mem write-side change.
+
 ## [6.23.1] - 2026-12-15
 
 ### Changed
