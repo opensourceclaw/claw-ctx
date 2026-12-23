@@ -459,4 +459,23 @@ describe("external review fixes CR-1..CR-4 (v6.24.0)", () => {
     expect(r.recap!.whatWereWeDoing).toBe("PADDED_RECAP_THEME");
     expect(r.formatted).toContain("PADDED_RECAP_THEME");
   });
+
+  it("hygiene: summary-tagged ordinary prose keeps tag governance (no shape collapse)", async () => {
+    const prose = { id: "p1", content: "plain prose tagged as summary", score: 0.9, tags: ["session_summary", "continuity"] };
+    // No JSON shape and no derived marker → not a shape summary (dead parsedSummaryKeys branch removed).
+    expect(classifyInternalRecord(prose)).toBeNull();
+
+    // Default config: tag exclusion governs (memoryExcludeTags contains session_summary).
+    const def = await inject(mkEngine([prose, ordinary("mem-1", "ordinary memory alpha")]));
+    expect(def).toContain("ordinary memory alpha");
+    expect(def).not.toContain("plain prose tagged as summary");
+
+    // Opted-in tags (override []): tagged prose stays ordinary candidates; two
+    // same-session records are not newest-collapsed because neither is a shape summary.
+    const a = { id: "a", content: "summary-tagged prose one", score: 0.9, tags: ["session_summary"], metadata: { sessionId: "sess-A" }, timestamp: 1 };
+    const b = { id: "b", content: "summary-tagged prose two", score: 0.8, tags: ["session_summary"], metadata: { sessionId: "sess-A" }, timestamp: 2 };
+    const over = await inject(mkEngine([a, b, ordinary("mem-1", "ordinary memory alpha")], { memoryExcludeTags: [] }));
+    expect(over).toContain("summary-tagged prose one");
+    expect(over).toContain("summary-tagged prose two");
+  });
 });

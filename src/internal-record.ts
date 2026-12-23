@@ -200,8 +200,9 @@ export function classifyInternalRecord(record: unknown): InternalRecordKind | nu
   if (!trimmed.startsWith("{") && LEGACY_TEXT_SUMMARY_RE.test(trimmed)) return null;
 
   // 6. Summary tag hint requires summary evidence (CR-3: tag + derived/summary
-  // evidence, not a bare tag on unrelated prose).
-  if (tagMatches(r, SUMMARY_TAGS) && (parsedSummaryKeys || hasSessionSummaryDerivedMarker(r))) {
+  // evidence, not a bare tag on unrelated prose). The JSON-shape case already
+  // returned "summary" at step 3, so only the derived marker can reach here.
+  if (tagMatches(r, SUMMARY_TAGS) && hasSessionSummaryDerivedMarker(r)) {
     return "summary";
   }
 
