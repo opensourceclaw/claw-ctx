@@ -16,6 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import { ClawContextEngine } from "../src/engine";
 import { classifyInternalRecord } from "../src/internal-record";
+import { RecapLoader } from "../src/session-resume/recap-loader";
 
 function silentLogger(): any {
   return { info: () => {}, error: () => {}, warn: () => {}, debug: () => {} };
@@ -322,5 +323,140 @@ describe("relevant-injection internal-record filter (v6.24.0)", () => {
     expect(addition).toContain("[Session Recap]");
     expect(addition).toContain("Recap theme");
     expect(addition).not.toContain("[session_snapshot]");
+  });
+});
+
+// ── CR-1..CR-4 external-review fixes (PR #61 fold-in) ─────────────────────
+
+function resetHandoffRecord(sessionId: string) {
+  return {
+    id: "reset-handoff-1",
+    content: JSON.stringify({
+      theme: "HANDOFF_THEME_MARKER",
+      pendingTasks: ["resume the handoff"],
+      keyPoints: ["handoff key point"],
+      timestamp: 6000,
+      sessionId,
+      messageCount: 7,
+      derived: {
+        schemaVersion: 1,
+        derivedBy: "reset-handoff",
+        sourceSessionId: sessionId,
+        sourceEntryIds: ["h-1", "h-2", "h-3"],
+        derivedAt: 6000,
+      },
+      handoffReason: "daily",
+      handoffAt: 6000,
+      sessionKey: null,
+    }),
+    score: 0.9,
+    tags: ["reset-handoff", "session_summary", "continuity"],
+    metadata: { sessionId, timestamp: 6000, messageCount: 7 },
+  };
+}
+
+function mkRecapLoader(map: Record<string, any[]>): RecapLoader {
+  const manager = { search: vi.fn(async (q: string) => map[q] ?? []) } as any;
+  const silent = { info: () => {}, warn: () => {}, error: () => {} };
+  return new RecapLoader(manager, silent);
+}
+
+describe("external review fixes CR-1..CR-4 (v6.24.0)", () => {
+  it("CR-1a: reset-handoff summary is readable on the recap path (recap YES)", async () => {
+    const sid = "sess-handoff";
+    const rec = resetHandoffRecord(sid);
+    expect(classifyInternalRecord(rec)).toBe("derived"); // shared classifier keeps refusing
+    const loader = mkRecapLoader({ theme: [rec], session: [rec], session_summary: [rec] });
+    const r = await loader.load(sid);
+    expect(r.recap).not.toBeNull();
+    expect(r.recap!.whatWereWeDoing).toBe("HANDOFF_THEME_MARKER");
+    expect(r.formatted).toContain("HANDOFF_THEME_MARKER");
+  });
+
+  it("CR-1b: reset-handoff summary stays refused on the generic recall screen (generic NO)", async () => {
+    const rec = resetHandoffRecord("sess-handoff");
+    const addition = await inject(mkEngine([rec, ordinary("mem-1", "ordinary memory alpha")], { memoryExcludeTags: [] }));
+    expect(addition).toContain("ordinary memory alpha");
+    expect(addition).not.toContain("HANDOFF_THEME_MARKER");
+    expect(addition).not.toContain("reset-handoff");
+  });
+
+  it("CR-1 (CR-1 regex fallback): malformed untagged session-summary is refused on BOTH paths", async () => {
+    const malformed = {
+      id: "malformed-untagged",
+      // invalid JSON: unterminated, but carries the derivedBy session-summary marker
+      content: '{"derivedBy":"session-summary","theme":"BROKEN_MARKER"',
+      score: 0.95,
+      // no tags at all
+    };
+    expect(classifyInternalRecord(malformed)).toBeNull(); // JSON parse fails → kind null
+
+    // generic recall path: marker refusal runs before the kind !== "summary" early return
+    const addition = await inject(mkEngine([malformed, ordinary("mem-1", "ordinary memory alpha")], { memoryExcludeTags: [] }));
+    expect(addition).toContain("ordinary memory alpha");
+    expect(addition).not.toContain("BROKEN_MARKER");
+
+    // recap path: untagged full parse fails and legacy regex doesn't match
+    const loader = mkRecapLoader({ session: [malformed], theme: [malformed], session_summary: [malformed] });
+    const r = await loader.load("sess-A");
+    expect(r.recap).toBeNull();
+    expect(r.formatted).toBeNull();
+  });
+
+  it("CR-2: non-reserved lowercase bracketed token '[todo] ...' survives generic recall", async () => {
+    const todo = { id: "todo-1", content: "[todo] ship release notes", score: 0.9, tags: ["fact"] };
+    expect(classifyInternalRecord(todo)).toBeNull();
+    const addition = await inject(mkEngine([todo, ordinary("mem-1", "ordinary memory alpha")], { memoryExcludeTags: [] }));
+    expect(addition).toContain("[todo] ship release notes");
+    expect(addition).toContain("ordinary memory alpha");
+  });
+
+  it("CR-3: theme-only JSON memories are not summary-classified and both survive collapse", async () => {
+    const a = {
+      id: "theme-only-a",
+      content: JSON.stringify({ theme: "THEME_ONLY_A", fontSize: 12, sessionId: "sess-A" }),
+      score: 0.9,
+      tags: ["fact"],
+      metadata: { sessionId: "sess-A" },
+      timestamp: 1000,
+    };
+    const b = {
+      id: "theme-only-b",
+      content: JSON.stringify({ theme: "THEME_ONLY_B", fontSize: 14, sessionId: "sess-A" }),
+      score: 0.8,
+      tags: ["fact"],
+      metadata: { sessionId: "sess-A" },
+      timestamp: 2000,
+    };
+    expect(classifyInternalRecord(a)).toBeNull();
+    expect(classifyInternalRecord(b)).toBeNull();
+    const addition = await inject(mkEngine([a, b, ordinary("mem-1", "ordinary memory alpha")], { memoryExcludeTags: [] }));
+    expect(addition).toContain("THEME_ONLY_A");
+    expect(addition).toContain("THEME_ONLY_B");
+  });
+
+  it("CR-4: padded untagged recap JSON (keys beyond the 1024-char head probe) still parses", async () => {
+    const sid = "sess-padded";
+    const padded = {
+      id: "padded-summary",
+      content: JSON.stringify({
+        padding: "z".repeat(2000),
+        theme: "PADDED_RECAP_THEME",
+        pendingTasks: ["padded next step"],
+        keyPoints: ["padded key point"],
+        timestamp: 7000,
+        sessionId: sid,
+      }),
+      score: 0.9,
+      // untagged
+      metadata: { sessionId: sid, timestamp: 7000 },
+    };
+    // bounded head probe misses (kind null), recap reader falls back to full parse
+    expect(classifyInternalRecord(padded)).toBeNull();
+    const loader = mkRecapLoader({ session: [padded], theme: [padded], session_summary: [padded] });
+    const r = await loader.load(sid);
+    expect(r.recap).not.toBeNull();
+    expect(r.recap!.whatWereWeDoing).toBe("PADDED_RECAP_THEME");
+    expect(r.formatted).toContain("PADDED_RECAP_THEME");
   });
 });
