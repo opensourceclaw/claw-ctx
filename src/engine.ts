@@ -75,6 +75,13 @@ import { ERROR_CARD_BLOCK_MAX_TOKENS } from "./structural-digest/constants.js";
 import { isDigestText, STRUCTURAL_DIGEST_ENABLED, DIGEST_MAX_TOKENS } from "./structural-digest/constants.js";
 // v6.14.1 (channel separation 1/2): derived artifacts are read-only lineage faces
 import { isDerivedTranscriptEntry, makeDerivedMeta } from "./derived-meta.js";
+import {
+  classifyInternalRecord,
+  hasSummaryTag,
+  hasSessionSummaryDerivedMarker,
+  internalSessionKey,
+  internalRecordTimestamp,
+} from "./internal-record.js";
 import { optimizerObserver } from "./obs/optimizer-observer.js";
 import { CIInjector, type CISignal, type CIProvider } from "./ci_injector.js";
 import { LongTermDependencyTracker } from "./long-term-dependency-tracker.js";
@@ -253,11 +260,9 @@ function isExcludedMemoryRecord(m: any, excludeTags: string[]): boolean {
     const lower = tag.toLowerCase();
     if (excludeTags.some((x) => x.toLowerCase() === lower)) return true;
   }
-  // Shape fallback: a writer may omit tags. The payload is the session-resume
-  // summary object, identifiable by its derived-lineage marker.
-  const content = typeof m?.content === "string" ? m.content : "";
-  if (!content.trimStart().startsWith("{")) return false;
-  return /"derivedBy"\s*:\s*"session-summary"/.test(content.slice(0, 4096));
+  // v6.24.0: the session-summary shape fallback moved to the internal-record
+  // screen below (tag-governed summary eligibility + newest-only collapse).
+  return false;
 }
 
 /** Cap one memory item so a single record cannot dominate the prompt. */
@@ -934,6 +939,61 @@ export class ClawContextEngine {
         mems = mems.filter((m: any) => !matchesSessionPrefix(recordSessionId(m), exPrefixes));
         if (mems.length !== before && this.config.debug) {
           this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} quarantined-session record(s)`);
+        }
+      }
+    }
+    // v6.24.0: internal-record screen for the relevant-information path
+    // (design docs/design/claw-ctx-relevant-internal-filter.md). Snapshot /
+    // pre-compact / subagent / other derived records are never relevant
+    // information → dropped unconditionally (parseRecap A-3 precedent; not
+    // overridable via memoryExcludeTags). JSON-shape session_summary records
+    // collapse to the NEWEST per session (tag-governed eligibility; legacy
+    // textual summaries stay outside the collapse — review ruling 2).
+    if (Array.isArray(mems) && mems.length > 0) {
+      const before = mems.length;
+      const drop = new Set<number>();
+      const newestSummary = new Map<string, { idx: number; ts: number }>();
+      mems.forEach((m: any, idx: number) => {
+        const kind = classifyInternalRecord(m);
+        if (kind === "snapshot" || kind === "pre-compact" || kind === "subagent" || kind === "derived") {
+          drop.add(idx);
+          return;
+        }
+        // CR-1: moved BEFORE the kind !== "summary" early return — malformed
+        // untagged {"derivedBy":"session-summary"… payloads classify as null
+        // (JSON parse fails) but must still be refused by the v6.21.0 pinned
+        // contract, which used a regex and never required valid JSON.
+        // v6.21.0 pinned contract: an untagged session-summary-shaped record
+        // carrying the derived marker is still refused; tags are the
+        // operator's opt-in surface (reviewer ruling 1: tag-governed).
+        // Tagged records keep the shape-authoritative classification (V-1):
+        // a summary body under a non-summary tag stays a summary candidate.
+        const rawTags = Array.isArray(m?.tags) ? m.tags : [];
+        if (rawTags.length === 0 && !hasSummaryTag(m) && hasSessionSummaryDerivedMarker(m)) {
+          drop.add(idx);
+          return;
+        }
+        if (kind !== "summary") return; // ordinary memory (legacy text summary stays here)
+        const key = internalSessionKey(m);
+        if (key === null) return; // no session key → singleton, never cross-collapsed
+        const ts = internalRecordTimestamp(m);
+        const cur = newestSummary.get(key);
+        if (!cur) {
+          newestSummary.set(key, { idx, ts });
+          return;
+        }
+        if (ts > cur.ts) {
+          drop.add(cur.idx);
+          newestSummary.set(key, { idx, ts });
+        } else {
+          // tie → earlier candidate order wins (reviewer ruling 3: deterministic)
+          drop.add(idx);
+        }
+      });
+      if (drop.size > 0) {
+        mems = mems.filter((_: any, idx: number) => !drop.has(idx));
+        if (this.config.debug) {
+          this.logger.info(`[claw-ctx] memory recall dropped ${before - mems.length} internal record(s)`);
         }
       }
     }
