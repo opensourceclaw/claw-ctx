@@ -12,6 +12,33 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.24.1] - 2026-12-23
+
+### Fixed
+
+- **`src/internal-record.ts` dead disjunct removed** — the summary-tag branch
+  (`tagMatches(SUMMARY_TAGS) && ...`) no longer checks `parsedSummaryKeys`; the
+  JSON-shape summary path already returns at step 3, so the disjunct was always
+  false. Behavior-neutral cleanup (CodeRabbit round-2 finding on PR #61).
+
+### Internal
+
+- **Release workflow npm-publish idempotency guard** — `release.yml` now wraps
+  `npm publish` with an already-published check (`npm view <pkg>@<version> version`
+  → skip if present, publish if absent, then post-verify the intended version is
+  visible or FATAL). Mirrors the CX-15 `release-idempotency.sh` create-if-absent
+  semantics so a re-dispatch is safe; motivated by release run 51216998335 failing
+  only on `npm publish` ("cannot publish over the previously published versions:
+  6.24.0").
+- **CX-20 gates slot precedence tests** — `tests/unit/pre-push-hook.test.ts` gains
+  two cases: per-repo `claw-ctx.json` slot wins over legacy `gates.json` with no
+  legacy NOTE; missing slot still falls back to legacy with the migration NOTE.
+- **CX-20 live slot migration verified** — `sh scripts/migrate-gates.sh claw-ctx`
+  ran against the real gates directory taking the idempotent no-op branch;
+  `claw-ctx.json` (md5 `40f6c344553515622c20565a8d2e4f57`, including the v6.24.0
+  release-approval record) and legacy `gates.json` stayed byte-identical.
+- **References**: PR #61 round-2 CodeRabbit finding; release run 51216998335.
+
 ## [6.24.0] - 2026-12-23
 
 ### Added
