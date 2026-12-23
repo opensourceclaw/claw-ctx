@@ -138,7 +138,27 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test -- --no-coverage
-      - run: npm publish
+      # CX-15 mirror for npm: create-if-absent by registry lookup ("npm view
+      # version"), then post-verify the intended version is visible — re-dispatch
+      # is safe (a second run skips publish instead of failing on "cannot publish
+      # over the previously published versions").
+      - name: Publish to npm (idempotent — already-published check)
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          PKG="@opensourceclaw/claw-ctx"
+          FOUND="$(npm view "${PKG}@${V}" version 2>/dev/null | tr -d '[:space:]' || true)"
+          if [ "$FOUND" = "$V" ]; then
+            echo "npm: ${PKG}@${V} already published; skip publish"
+          else
+            echo "npm: ${PKG}@${V} absent; running npm publish"
+            npm publish
+          fi
+          AFTER="$(npm view "${PKG}@${V}" version 2>/dev/null | tr -d '[:space:]' || true)"
+          if [ "$AFTER" != "$V" ]; then
+            echo "FATAL: npm publish verification failed for ${PKG}@${V} (npm view returned '${AFTER}')" >&2
+            exit 1
+          fi
+          echo "npm ok: ${PKG}@${V}"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
