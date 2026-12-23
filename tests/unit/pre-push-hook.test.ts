@@ -860,4 +860,67 @@ describe("pre-push stage-gate hook", () => {
     expect(r.out).not.toContain("integer expression expected");
     expect(r.out).toContain("PUSH REJECTED");
   });
+
+  // --- CX-20: per-repo gates slot precedence (WI-C) --------------------------
+  // A temp OPENCLAW_GATES_DIR fixture holds BOTH the legacy shared gates.json
+  // and the per-repo claw-ctx.json slot. The hook must read the per-repo file
+  // and print NO legacy fallback NOTE. The legacy file deliberately carries a
+  // mismatching version, so if the hook fell back to it the tag push would be
+  // rejected — proving the slot actually won.
+  it("CX-20: per-repo slot wins over legacy gates.json and prints no legacy NOTE", () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "prepush-cx20-"));
+    const repoDir = path.join(parent, "claw-ctx");
+    const gatesDir = path.join(parent, "gates");
+    try {
+      fs.mkdirSync(repoDir);
+      fs.mkdirSync(gatesDir);
+      sh(["git", "init", "-q"], repoDir);
+      sh(["git", "config", "user.email", "hook@test"], repoDir);
+      sh(["git", "config", "user.name", "hook"], repoDir);
+      fs.writeFileSync(path.join(repoDir, "f.txt"), "x");
+      sh(["git", "add", "."], repoDir);
+      sh(["git", "commit", "-qm", "init"], repoDir);
+
+      // legacy shared store: mismatched version (would reject if read)
+      const legacy = JSON.stringify({
+        gates: {
+          "release-approval-gate": {
+            gateId: "release-approval-gate",
+            status: "passed",
+            timestamp: 1790000000000,
+            metadata: { version: "9.9.9", approvedBy: "peter", signature: "sig_legacy" },
+          },
+        },
+      });
+      fs.writeFileSync(path.join(gatesDir, "gates.json"), legacy);
+      // per-repo slot: matching version (must win)
+      fs.writeFileSync(path.join(gatesDir, "claw-ctx.json"), GATES_OK);
+
+      const r = runHook(repoDir, head(repoDir), "refs/tags/v6.10.3", ZERO, {
+        OPENCLAW_GATES_DIR: gatesDir,
+      });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("stage-gate OK: v6.10.3");
+      expect(r.out).not.toContain("legacy shared gates.json");
+      expect(r.out).not.toContain("NOTE:");
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("CX-20: missing slot still falls back to legacy gates.json and prints the migration NOTE", () => {
+    const gatesDir = fs.mkdtempSync(path.join(os.tmpdir(), "prepush-cx20-legacy-"));
+    try {
+      fs.writeFileSync(path.join(gatesDir, "gates.json"), GATES_OK);
+      const r = runHook(repo, head(repo), "refs/tags/v6.10.3", ZERO, {
+        OPENCLAW_GATES_DIR: gatesDir,
+      });
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("stage-gate OK: v6.10.3");
+      expect(r.out).toContain("legacy shared gates.json");
+      expect(r.out).toContain("migrate-gates.sh");
+    } finally {
+      fs.rmSync(gatesDir, { recursive: true, force: true });
+    }
+  });
 });

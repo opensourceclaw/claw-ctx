@@ -62,6 +62,18 @@ describe("release.yml structural guards", () => {
     expect(workflowViolations(src)).toEqual([]);
   });
 
+  it("npm publish is wrapped with an already-published check (CX-15 mirror)", () => {
+    const doc = parse(src) as Doc & { true?: Record<string, unknown> };
+    const steps = doc.jobs?.["release-tag"]?.steps ?? [];
+    const publish = steps.find((s) => (s.run ?? "").includes("npm publish"));
+    expect(publish).toBeDefined();
+    const run = publish?.run ?? "";
+    expect(run).toContain("npm view");
+    expect(run).toContain("steps.v.outputs.version");
+    expect(run).toContain("already published");
+    expect(run).toContain("FATAL: npm publish verification failed");
+  });
+
   it("reverse: deleting 'needs: guard' breaks the checker (proves the edge is asserted)", () => {
     const errs = workflowViolations(src.replace(/^ {4}needs: guard$/m, "    # gone"));
     expect(errs.some((e) => e.startsWith("release-tag.needs != guard"))).toBe(true);
