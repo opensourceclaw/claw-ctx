@@ -23,14 +23,28 @@ import { isLegacyCompactionSummary } from "./derived-meta.js";
 export type InternalRecordKind = "snapshot" | "pre-compact" | "subagent" | "summary" | "derived";
 
 /**
- * Prefix guard (v6.23.0 R-1, moved verbatim from recap-loader.ts): internal
- * serialized records start with a lowercase bracketed token
- * (`[session_snapshot]`, `[pre-compact]`, `[subagent]`, future `[raw-*]`).
+ * Prefix guard shape (v6.23.0 R-1): internal serialized records start with a
+ * lowercase bracketed token (`[session_snapshot]`, `[pre-compact]`,
+ * `[subagent]`). Only the reserved tokens in `INTERNAL_RESERVED_TOKENS` are
+ * internal (CR-2); any other lowercase bracketed token is ordinary prose.
  * User text that merely starts with `[` (measured: `[Other files` ×16,
  * `[the moved paragraph verbatim]` ×1) is uppercase or contains spaces — this
  * shape deliberately does NOT match it.
  */
 export const INTERNAL_PREFIX_RE = /^\[[a-z][a-z0-9_-]*\]/;
+
+/**
+ * Ordered reserved-token list (CR-2): ONLY these bracketed tokens are
+ * internal records. Any other lowercase bracketed token (e.g. `[todo] ...`)
+ * is ordinary prose and returns null — narrowing the prefix guard so the
+ * generic recall path does not over-swallow user memories. The same ordered
+ * list is authoritative for the recap reader.
+ */
+export const INTERNAL_RESERVED_TOKENS: ReadonlyArray<readonly [string, InternalRecordKind]> = [
+  ["[session_snapshot]", "snapshot"],
+  ["[pre-compact]", "pre-compact"],
+  ["[subagent]", "subagent"],
+];
 
 /** Runtime mirror of derived-meta.ts `DerivedBy` markers. */
 export const INTERNAL_DERIVED_BY_MARKERS: ReadonlySet<string> = new Set([
@@ -78,6 +92,46 @@ export function hasSessionSummaryDerivedMarker(record: unknown): boolean {
 }
 
 /**
+ * CR-1: reset-handoff summaries (`ResetHandoff.capture()`, src/reset-handoff.ts)
+ * are readable handoff JSON tagged session_summary/continuity with
+ * `derivedBy: "reset-handoff"` and summary keys. The shared classifier still
+ * returns "derived" for them, so the generic recall screen keeps refusing them
+ * as internal; the RECAP path separately accepts them via this helper
+ * (tag + summary keys + reset-handoff marker). Split is intentional.
+ */
+export function isResetHandoffSummaryContent(content: unknown): boolean {
+  if (typeof content !== "string") return false;
+  const trimmed = content.trimStart();
+  if (!trimmed.startsWith("{")) return false;
+  if (!trimmed.includes('"reset-handoff"')) return false;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown> | null;
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+    if (typeof (obj as any).turnCount === "number" && !("theme" in obj)) return false;
+    const derived = (obj as any).derived;
+    const derivedBy = derived && typeof derived === "object"
+      ? (derived as any).derivedBy
+      : (obj as any).derivedBy;
+    if (derivedBy !== "reset-handoff") return false;
+    return "theme" in obj || "pendingTasks" in obj || "keyPoints" in obj;
+  } catch {
+    return false;
+  }
+}
+
+/** Tag evidence accepted alongside a reset-handoff summary marker on the recap path. */
+export function hasResetHandoffTag(record: unknown): boolean {
+  const tags = (record as any)?.tags;
+  if (!Array.isArray(tags)) return false;
+  for (const tag of tags) {
+    if (typeof tag !== "string") continue;
+    const lower = tag.toLowerCase();
+    if (lower === "reset-handoff" || SUMMARY_TAGS.has(lower)) return true;
+  }
+  return false;
+}
+
+/**
  * Classify one candidate record. Returns null for ordinary memories (and for
  * legacy textual summaries, which the review ruling keeps outside the
  * JSON-shape collapse so they only face content-hash dedup).
@@ -88,19 +142,22 @@ export function classifyInternalRecord(record: unknown): InternalRecordKind | nu
   if (!content) return null;
   const trimmed = content.trimStart();
 
-  // 1. Cheap prefix guard (ordered token list).
+  // 1. Cheap prefix guard — ordered reserved-token list only (CR-2). Other
+  // lowercase bracketed tokens (e.g. "[todo] ship release notes") are ordinary
+  // prose, not internal records.
   const prefix = trimmed.match(INTERNAL_PREFIX_RE)?.[0];
   if (prefix) {
-    if (prefix === "[session_snapshot]") return "snapshot";
-    if (prefix === "[pre-compact]") return "pre-compact";
-    if (prefix === "[subagent]") return "subagent";
-    return "derived";
+    for (const [token, kind] of INTERNAL_RESERVED_TOKENS) {
+      if (prefix === token) return kind;
+    }
+    return null;
   }
 
   // 2. Legacy compaction summary content shape (derived-meta.ts reuse).
   if (isLegacyCompactionSummary(content)) return "derived";
 
   // 3. JSON-shape probe behind the cheap head gate.
+  let parsedSummaryKeys = false;
   if (trimmed.startsWith("{")) {
     const head = trimmed.slice(0, JSON_PROBE_HEAD_CHARS);
     if (JSON_SUSPECT_RE.test(head)) {
@@ -117,7 +174,11 @@ export function classifyInternalRecord(record: unknown): InternalRecordKind | nu
           if (typeof derivedBy === "string" && INTERNAL_DERIVED_BY_MARKERS.has(derivedBy)) {
             return derivedBy === "session-summary" ? "summary" : "derived";
           }
-          if ("theme" in obj || "pendingTasks" in obj || "keyPoints" in obj) return "summary";
+          // CR-3: summary-specific discriminator, not a bare "theme" key.
+          // theme + (pendingTasks OR keyPoints) — a user JSON such as
+          // {"theme":"dark","fontSize":12} is not a session summary.
+          parsedSummaryKeys = "theme" in obj && ("pendingTasks" in obj || "keyPoints" in obj);
+          if (parsedSummaryKeys) return "summary";
         }
       } catch {
         // Malformed JSON falls through to tag/text checks (fail-open for prose).
@@ -138,8 +199,11 @@ export function classifyInternalRecord(record: unknown): InternalRecordKind | nu
   // not promoted into the JSON-shape collapse either.
   if (!trimmed.startsWith("{") && LEGACY_TEXT_SUMMARY_RE.test(trimmed)) return null;
 
-  // 6. Summary tag hint (governed by memoryExcludeTags on the caller side).
-  if (tagMatches(r, SUMMARY_TAGS)) return "summary";
+  // 6. Summary tag hint requires summary evidence (CR-3: tag + derived/summary
+  // evidence, not a bare tag on unrelated prose).
+  if (tagMatches(r, SUMMARY_TAGS) && (parsedSummaryKeys || hasSessionSummaryDerivedMarker(r))) {
+    return "summary";
+  }
 
   return null;
 }

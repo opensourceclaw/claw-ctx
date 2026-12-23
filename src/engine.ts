@@ -959,7 +959,10 @@ export class ClawContextEngine {
           drop.add(idx);
           return;
         }
-        if (kind !== "summary") return; // ordinary memory (legacy text summary stays here)
+        // CR-1: moved BEFORE the kind !== "summary" early return — malformed
+        // untagged {"derivedBy":"session-summary"… payloads classify as null
+        // (JSON parse fails) but must still be refused by the v6.21.0 pinned
+        // contract, which used a regex and never required valid JSON.
         // v6.21.0 pinned contract: an untagged session-summary-shaped record
         // carrying the derived marker is still refused; tags are the
         // operator's opt-in surface (reviewer ruling 1: tag-governed).
@@ -970,6 +973,7 @@ export class ClawContextEngine {
           drop.add(idx);
           return;
         }
+        if (kind !== "summary") return; // ordinary memory (legacy text summary stays here)
         const key = internalSessionKey(m);
         if (key === null) return; // no session key → singleton, never cross-collapsed
         const ts = internalRecordTimestamp(m);
