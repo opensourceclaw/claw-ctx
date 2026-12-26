@@ -19,6 +19,66 @@ import * as fs from "node:fs";
 const CJK = /[\u4e00-\u9fff]/u;
 const USAGE = "usage: check-release-cjk.mjs --file <notes-file> | <tag>";
 
+// v6.24.2 hard-wrap guard (house style: one paragraph per line). GitHub renders
+// single newlines as breaks, so prose hard-wrapped at ~76 columns renders
+// broken (v6.23.1/v6.24.0/v6.24.1 incident, 2026-12-24). Flag >= 3 consecutive
+// non-blank prose lines that are each < 100 chars and do not start with a
+// list/heading/quote/table marker, or a link reference definition. Fenced
+// code blocks are ignored. Both ``` and ~~~ fences are tracked with their
+// opener char + length (>=3, info string / trailing whitespace ignored); a
+// closing fence must match the char, be >= the opener length, and carry only
+// trailing whitespace, so a 4-backtick fence containing a literal ``` line
+// does not close early.
+function findHardWrappedProse(text) {
+  const lines = text.split(/\r?\n/);
+  let run = [];
+  let fence = null; // { ch: "`" | "~", len: number }
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const fenceMatch = raw.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence.ch &&
+        fenceMatch[1].length >= fence.len &&
+        fenceMatch[2].trim() === ""
+      ) {
+        fence = null;
+      }
+      run = [];
+      continue;
+    }
+    if (fenceMatch) {
+      // opener: record char + length; info string / trailing whitespace ignored
+      fence = { ch: fenceMatch[1][0], len: fenceMatch[1].length };
+      run = [];
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      run = [];
+      continue;
+    }
+    if (/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(raw)) {
+      run = [];
+      continue;
+    }
+    // Link reference definitions (`[label]: /url`, optional indent/title) are
+    // not prose — reset the run.
+    if (/^\s*\[[^\]]+\]:\s*\S/.test(raw)) {
+      run = [];
+      continue;
+    }
+    if (raw.length < 100) {
+      run.push(i + 1);
+      if (run.length >= 3) return { startLine: run[0], count: run.length };
+    } else {
+      run = [];
+    }
+  }
+  return null;
+}
+
 const [first, second] = process.argv.slice(2);
 
 if (first === "--file") {
@@ -40,6 +100,19 @@ if (first === "--file") {
     );
     console.error(
       `  fix: rewrite ${second} in English before creating the release.`,
+    );
+    process.exit(1);
+  }
+  const wrapped = findHardWrappedProse(notes);
+  if (wrapped) {
+    console.error(
+      `FATAL: hard-wrapped prose found in notes file ${second} (${wrapped.count} consecutive short lines starting at line ${wrapped.startLine})`,
+    );
+    console.error(
+      "  house style: one paragraph per line; GitHub renders single newlines as breaks (see release-notes/v6.21.1.md).",
+    );
+    console.error(
+      `  fix: unwrap the paragraph(s) in ${second} — do not hard-wrap release notes at fixed columns.`,
     );
     process.exit(1);
   }
