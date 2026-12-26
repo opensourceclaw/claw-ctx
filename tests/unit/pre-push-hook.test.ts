@@ -78,11 +78,17 @@ function runHook(
   remoteSha: string,
   env: Record<string, string> = {},
 ): { code: number | null; out: string } {
+  // PR #63 CodeRabbit stack-2: scrub gates-location variables inherited from
+  // the host env so ambient OPENCLAW_GATES_FILE / OPENCLAW_GATES_DIR cannot
+  // leak into tests (explicit per-test env overrides below still apply).
+  const inherited = { ...process.env };
+  delete inherited.OPENCLAW_GATES_FILE;
+  delete inherited.OPENCLAW_GATES_DIR;
   const r = spawnSync("sh", [HOOK], {
     cwd,
     input: `${remoteRef} ${localSha} ${remoteRef} ${remoteSha}\n`,
     encoding: "utf-8",
-    env: { ...process.env, ...env },
+    env: { ...inherited, ...env },
   });
   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
