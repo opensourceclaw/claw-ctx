@@ -19,6 +19,45 @@ import * as fs from "node:fs";
 const CJK = /[\u4e00-\u9fff]/u;
 const USAGE = "usage: check-release-cjk.mjs --file <notes-file> | <tag>";
 
+// v6.24.2 hard-wrap guard (house style: one paragraph per line). GitHub renders
+// single newlines as breaks, so prose hard-wrapped at ~76 columns renders
+// broken (v6.23.1/v6.24.0/v6.24.1 incident, 2026-12-24). Flag >= 3 consecutive
+// non-blank prose lines that are each < 100 chars and do not start with a
+// list/heading/quote/table marker. Fenced code blocks are ignored.
+function findHardWrappedProse(text) {
+  const lines = text.split(/\r?\n/);
+  let run = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (/^\s*```/.test(raw)) {
+      run = [];
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      run = [];
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      run = [];
+      continue;
+    }
+    if (/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(raw)) {
+      run = [];
+      continue;
+    }
+    if (raw.length < 100) {
+      run.push(i + 1);
+      if (run.length >= 3) return { startLine: run[0], count: run.length };
+    } else {
+      run = [];
+    }
+  }
+  return null;
+}
+
 const [first, second] = process.argv.slice(2);
 
 if (first === "--file") {
@@ -40,6 +79,19 @@ if (first === "--file") {
     );
     console.error(
       `  fix: rewrite ${second} in English before creating the release.`,
+    );
+    process.exit(1);
+  }
+  const wrapped = findHardWrappedProse(notes);
+  if (wrapped) {
+    console.error(
+      `FATAL: hard-wrapped prose found in notes file ${second} (${wrapped.count} consecutive short lines starting at line ${wrapped.startLine})`,
+    );
+    console.error(
+      "  house style: one paragraph per line; GitHub renders single newlines as breaks (see release-notes/v6.21.1.md).",
+    );
+    console.error(
+      `  fix: unwrap the paragraph(s) in ${second} — do not hard-wrap release notes at fixed columns.`,
     );
     process.exit(1);
   }
