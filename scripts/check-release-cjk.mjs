@@ -23,19 +23,34 @@ const USAGE = "usage: check-release-cjk.mjs --file <notes-file> | <tag>";
 // single newlines as breaks, so prose hard-wrapped at ~76 columns renders
 // broken (v6.23.1/v6.24.0/v6.24.1 incident, 2026-12-24). Flag >= 3 consecutive
 // non-blank prose lines that are each < 100 chars and do not start with a
-// list/heading/quote/table marker. Fenced code blocks are ignored.
+// list/heading/quote/table marker, or a link reference definition. Fenced
+// code blocks are ignored. Both ``` and ~~~ fences are tracked with their
+// opener char + length (>=3, info string / trailing whitespace ignored); a
+// closing fence must match the char, be >= the opener length, and carry only
+// trailing whitespace, so a 4-backtick fence containing a literal ``` line
+// does not close early.
 function findHardWrappedProse(text) {
   const lines = text.split(/\r?\n/);
   let run = [];
-  let inFence = false;
+  let fence = null; // { ch: "`" | "~", len: number }
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
-    if (/^\s*```/.test(raw)) {
+    const fenceMatch = raw.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence.ch &&
+        fenceMatch[1].length >= fence.len &&
+        fenceMatch[2].trim() === ""
+      ) {
+        fence = null;
+      }
       run = [];
-      inFence = !inFence;
       continue;
     }
-    if (inFence) {
+    if (fenceMatch) {
+      // opener: record char + length; info string / trailing whitespace ignored
+      fence = { ch: fenceMatch[1][0], len: fenceMatch[1].length };
       run = [];
       continue;
     }
@@ -45,6 +60,12 @@ function findHardWrappedProse(text) {
       continue;
     }
     if (/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(raw)) {
+      run = [];
+      continue;
+    }
+    // Link reference definitions (`[label]: /url`, optional indent/title) are
+    // not prose — reset the run.
+    if (/^\s*\[[^\]]+\]:\s*\S/.test(raw)) {
       run = [];
       continue;
     }

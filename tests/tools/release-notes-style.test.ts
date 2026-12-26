@@ -97,4 +97,51 @@ describe("release-notes hard-wrap guard (v6.24.2)", () => {
       expect(r.status, `${tag}: ${r.stderr}`).toBe(0);
     }
   });
+
+  // ── CodeRabbit fix round (PR #65): fence tracking + link ref definitions ──
+
+  it("F1a: tilde fence (~~~sh) with 3 short command lines passes", () => {
+    const notes = [
+      "# Notes",
+      "",
+      "~~~sh",
+      "npm ci",
+      "npm run build",
+      "npm test",
+      "~~~",
+      "",
+    ].join("\n");
+    const r = runPreflight(notes);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("cjk preflight ok");
+  });
+
+  it("F1b: 4-backtick fence containing a literal ``` line does not close early", () => {
+    const notes = [
+      "# Notes",
+      "",
+      "````markdown",
+      "```",
+      "line one that is short",
+      "line two that is short",
+      "line three that is short",
+      "````",
+      "",
+    ].join("\n");
+    const r = runPreflight(notes);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("cjk preflight ok");
+  });
+
+  it("F2: link reference definitions are not prose (3 consecutive short defs pass)", () => {
+    const notes = [
+      "[a]: https://example.com/a",
+      "[b]: https://example.com/b",
+      "[c]: https://example.com/c",
+      "",
+    ].join("\n");
+    const r = runPreflight(notes);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("cjk preflight ok");
+  });
 });
