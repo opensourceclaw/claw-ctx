@@ -40,7 +40,7 @@ const PERF_THRESHOLDS = {
 
 // ── Token Counter Benchmarks ───────────────────────────────────────
 
-describe.sequential("Performance: TokenCounter", () => {
+describe("Performance: TokenCounter", { concurrent: false }, () => {
   const counter = new TiktokenCounter();
 
   it("token count latency < 300ms (short text)", () => {
@@ -76,7 +76,7 @@ describe.sequential("Performance: TokenCounter", () => {
 
 // ── Drift Detection Benchmarks ─────────────────────────────────────
 
-describe.sequential("Performance: DriftDetector", () => {
+describe("Performance: DriftDetector", { concurrent: false }, () => {
   it("drift detection latency < 150ms (3 turns)", () => {
     const detector = new DriftDetector({ minMessages: 1 });
     const elapsed = measureTime(() => {
@@ -117,7 +117,7 @@ describe.sequential("Performance: DriftDetector", () => {
 
 // ── Budget Allocation Benchmarks ───────────────────────────────────
 
-describe.sequential("Performance: SmartBudgetAllocator", () => {
+describe("Performance: SmartBudgetAllocator", { concurrent: false }, () => {
   it("budget allocation latency < 180ms", () => {
     const allocator = new SmartBudgetAllocator();
     const elapsed = measureTime(() => {
@@ -157,7 +157,7 @@ describe.sequential("Performance: SmartBudgetAllocator", () => {
 
 // ── Session State Extraction Benchmarks ────────────────────────────
 
-describe.sequential("Performance: SessionStateExtractor", () => {
+describe("Performance: SessionStateExtractor", { concurrent: false }, () => {
   it("state extraction latency < 600ms (50 messages)", () => {
     const messages = Array.from({ length: 50 }, (_, i) => ({
       content: `Message ${i}: Fix the bug in the authentication module. Deploy to production.`,
@@ -190,7 +190,7 @@ describe.sequential("Performance: SessionStateExtractor", () => {
 
 // ── Expanded Benchmarks (v4.10.0) ──────────────────────────────────
 
-describe.sequential("Benchmark: Token Encoding Accuracy", () => {
+describe("Benchmark: Token Encoding Accuracy", { concurrent: false }, () => {
   it("token encoding produces consistent results", () => {
     const counter = new TiktokenCounter("cl100k_base");
     const text = "Hello world, this is a test of token encoding accuracy";
@@ -216,7 +216,7 @@ describe.sequential("Benchmark: Token Encoding Accuracy", () => {
   });
 });
 
-describe.sequential("Benchmark: Budget Distribution Efficiency", () => {
+describe("Benchmark: Budget Distribution Efficiency", { concurrent: false }, () => {
   it("budget allocation distributes across categories correctly", () => {
     const allocator = new SmartBudgetAllocator();
     const result = allocator.allocate("test-session", 5000, [
@@ -239,7 +239,7 @@ describe.sequential("Benchmark: Budget Distribution Efficiency", () => {
   });
 });
 
-describe.sequential("Benchmark: Drift Detection Accuracy", () => {
+describe("Benchmark: Drift Detection Accuracy", { concurrent: false }, () => {
   it("drift sensitivity at different thresholds", () => {
     const scenarios = [
       { messages: ["auth", "auth", "auth", "auth"], expectedDrift: "low" as const },
@@ -261,7 +261,7 @@ describe.sequential("Benchmark: Drift Detection Accuracy", () => {
   });
 });
 
-describe.sequential("Benchmark: Session State Throughput", () => {
+describe("Benchmark: Session State Throughput", { concurrent: false }, () => {
   it("state extraction handles large message volumes", () => {
     const messages = Array.from({ length: 200 }, (_, i) => ({
       content: `Msg ${i}: fix deploy test ${"data ".repeat(20)}`,
