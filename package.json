@@ -54,7 +54,7 @@
   "devDependencies": {
     "@earendil-works/pi-agent-core": "^0.84.2",
     "@types/node": "^20.0.0",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.39.4",
     "openclaw": "2026.12.1",
     "typedoc": "^0.28.20",
