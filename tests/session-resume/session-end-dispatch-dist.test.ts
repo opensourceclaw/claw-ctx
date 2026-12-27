@@ -1,7 +1,7 @@
 /**
  * claw-ctx v6.23.0 BUILD/integration-test — I-2: the PACKAGED entry, not src.
  *
- * unit-test's P-1 imported src/index.js; this proves dist/index.js survives
+ * unit-test's P-1 imported src/index.js; this proves dist/src/index.js survives
  * the same host-dispatch journey end to end, plus the drift check the
  * integration ticket demands: src and dist must register the IDENTICAL hook
  * name set (catches "source changed, artifact rebuilt from stale tree").
@@ -17,7 +17,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 // THE point of this file: dist, not src.
-import pluginDist from "../../dist/index.js";
+import pluginDist from "../../dist/src/index.js";
 import pluginSrc from "../../src/index.js";
 
 const silent = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
@@ -77,7 +77,7 @@ async function settle(predicate: () => Promise<boolean> | boolean, ms = 5000): P
 }
 
 describe("I-2 packaged dist entry dispatched by HOST modules (integration)", () => {
-  it("dist/index.js: host session_end reset closes the store entry; compaction stays open", async () => {
+  it("dist/src/index.js: host session_end reset closes the store entry; compaction stays open", async () => {
     const host = await setupHostDispatch();
     if (!host) {
       console.log("SKIP I-2: host openclaw dist (createHookRunner/emitReplySessionEndHook) not found");
