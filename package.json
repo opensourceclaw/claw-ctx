@@ -60,7 +60,7 @@
     "typedoc": "^0.28.20",
     "typescript": "^5.0.0",
     "typescript-eslint": "^8.72.1",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "keywords": [
     "openclaw",
