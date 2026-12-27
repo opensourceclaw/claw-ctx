@@ -40,7 +40,18 @@ try {
   getMemoryManager = _clawMem.getMemoryManager;
 } catch {
   try {
-    _clawMem = _require("../../claw-mem/dist/src/memory_manager.js");
+    // Sibling-checkout fallback. `src/engine.ts` (ts) and `dist/src/engine.js`
+    // sit at different depths (the 2026-12-27 openclaw_plugin layout moved the
+    // output one level down), so try the shallow path then the deep one.
+    let sibling: any = null;
+    for (const rel of ["../../claw-mem/dist/src/memory_manager.js", "../../../claw-mem/dist/src/memory_manager.js"]) {
+      try {
+        sibling = _require(rel);
+        break;
+      } catch { /* try next depth */ }
+    }
+    if (!sibling) throw new Error("claw-mem sibling checkout not found");
+    _clawMem = sibling;
     getMemoryManager = _clawMem.getMemoryManager;
   } catch {
     // claw-mem unavailable — use mock for CI/testing

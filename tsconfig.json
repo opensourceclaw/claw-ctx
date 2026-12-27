@@ -11,11 +11,12 @@
     "skipLibCheck": true,
     "declaration": true,
     "outDir": "./dist",
-    "rootDir": "src",
+    "rootDir": ".",
     "resolveJsonModule": true
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "openclaw_plugin/**/*.ts"
   ],
   "exclude": [
     "node_modules",

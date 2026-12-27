@@ -21,9 +21,9 @@
  *
  * Not picked up by vitest (no .test. suffix).
  */
-import { createTokenCounter } from "../../dist/token-counter.js";
-import { StageProgressTrigger } from "../../dist/stage-progress-trigger.js";
-import { ContinuationGuard } from "../../dist/continuation-guard.js";
+import { createTokenCounter } from "../../dist/src/token-counter.js";
+import { StageProgressTrigger } from "../../dist/src/stage-progress-trigger.js";
+import { ContinuationGuard } from "../../dist/src/continuation-guard.js";
 
 const args = process.argv.slice(2);
 const i = args.indexOf("--rounds");

@@ -2,23 +2,23 @@
   "name": "@opensourceclaw/claw-ctx",
   "version": "6.24.1",
   "description": "Context Engine for OpenClaw with C2 gating, RL injection, governance, cross-domain, and CI/CD signals — standalone TypeScript plugin",
-  "main": "dist/index.js",
+  "main": "dist/src/index.js",
   "type": "module",
   "publishConfig": {
     "registry": "https://npm.pkg.github.com",
     "access": "restricted"
   },
   "bin": {
-    "claw-ctx": "dist/cli.js"
+    "claw-ctx": "dist/src/cli.js"
   },
   "engines": {
     "node": ">=18"
   },
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts",
-      "require": "./dist/index.js"
+      "import": "./dist/src/index.js",
+      "types": "./dist/src/index.d.ts",
+      "require": "./dist/src/index.js"
     },
     "./package.json": "./package.json",
     "./pi": "./pi_plugin/index.ts"
@@ -33,7 +33,7 @@
   ],
   "openclaw": {
     "extensions": [
-      "./dist/index.js"
+      "./dist/openclaw_plugin/index.js"
     ],
     "compat": {
       "pluginApi": ">=2026.3.28",
@@ -41,7 +41,7 @@
     }
   },
   "scripts": {
-    "build": "node scripts/gen-version.mjs && tsc && cp openclaw.plugin.json dist/ && chmod +x dist/cli.js",
+    "build": "node scripts/gen-version.mjs && tsc && cp openclaw.plugin.json dist/ && chmod +x dist/src/cli.js",
     "lint": "eslint src/",
     "setup": "git config core.hooksPath .githooks || echo '[setup] not a git checkout — core.hooksPath skipped'",
     "postinstall": "node scripts/postinstall-hooks.mjs",
