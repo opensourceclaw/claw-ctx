@@ -148,7 +148,7 @@ not a cryptographic guarantee against a same-machine actor.
 
 - **`[Session Recap]` may now be absent** — when a session has no readable
   summary, the line is dropped entirely rather than filled with degraded
-  content (R-2: 宁无不可脏). This is a user-visible behavior change: a session
+  content (R-2: better nothing than something dirty). This is a user-visible behavior change: a session
   with zero summaries now shows no recap instead of a JSON blob.
   **A missing recap line does not mean recovery failed** — the
   `[Session Recovery]` checkpoint block still appears when an interrupted
@@ -620,305 +620,305 @@ not a cryptographic guarantee against a same-machine actor.
 
 ### Added
 
-- **M1 请求级压力估算**（`src/request-budget.ts`）：宿主对齐的 per-request 预算估算（505 行），为压缩决策提供统一压力信号（`2a62aa3`、`c00b10e`）。
-- **M3.1 单一 keep-set 策略**（`src/compaction-config.ts`）：替换 4 处硬编码「保留最新 N」；configSchema 新增 `targetRatio` / `minKeep`（带默认值，向后兼容）（`c00b10e`）。
-- **M3.2 超限消息折叠**（`src/fold.ts`、`src/fold-store.ts`）：超限折叠 + 折叠目录 GC（`c00b10e`）。
-- **M4 校正环**（`src/calibration.ts`）：估算 vs 提供商真值校正（`c00b10e`）。
+- **M1 request-level pressure estimation** (`src/request-budget.ts`): host-aligned per-request budget estimation (505 lines), providing a unified pressure signal for compaction decisions (`2a62aa3`, `c00b10e`).
+- **M3.1 single keep-set policy** (`src/compaction-config.ts`): replaces 4 hardcoded "keep latest N" sites; configSchema adds `targetRatio` / `minKeep` (with defaults, backward compatible) (`c00b10e`).
+- **M3.2 over-limit message folding** (`src/fold.ts`, `src/fold-store.ts`): over-limit folding + fold-directory GC (`c00b10e`).
+- **M4 calibration loop** (`src/calibration.ts`): estimate vs provider ground-truth calibration (`c00b10e`).
 
 ### Fixed
 
-- **pre-push 推送守卫（#23, family-hook-phase-a）**：stage-gate pre-push 增加 fast-forward / force / 删分支三检（all refs）；既有双文件 stage-gate、tag gate、bypass 行为不变；新增 `scripts/family-hooks/check.sh`（D2 纪律）（`63ffb3e`）。
-- **plugin 工具结果封包（#25）**：所有 `ctx_*` 结果以 MCP content blocks 返回（`{content:[{type:'text',text:...}]}`）——OpenClaw 2026.11.5 要求 `result.content` 为数组，裸 `execute()` 返回值因 `content: undefined` 被静默丢弃；新增 plugin-envelope 回归测试钉死形状（`ae92270`）。
-- **digest-capped 例外收敛**：双向钉死（`5ec1987`、`20f0252`）；UT-15c 对 fold-file 突变敏感化（`bce8d0a`）。
+- **pre-push push guard (#23, family-hook-phase-a)**: stage-gate pre-push adds three checks — fast-forward / force / branch deletion (all refs); existing dual-file stage-gate, tag gate and bypass behaviour unchanged; adds `scripts/family-hooks/check.sh` (D2 discipline) (`63ffb3e`).
+- **plugin tool-result envelope (#25)**: all `ctx_*` results are returned as MCP content blocks (`{content:[{type:'text',text:...}]}`) — OpenClaw 2026.11.5 requires `result.content` to be an array, and bare `execute()` return values were silently dropped due to `content: undefined`; adds plugin-envelope regression tests pinning the shape (`ae92270`).
+- **digest-capped exception convergence**: pinned in both directions (`5ec1987`, `20f0252`); UT-15c made sensitive to fold-file mutations (`bce8d0a`).
 
 ### Tests
 
-- 新增 `tests/unit/request-budget.test.ts`、`tests/unit/tools/plugin-envelope.test.ts`、`tests/unit/proactive-controller-r3.test.ts` 等（PR #24 / #25）。
-- 全量与 `tsc --noEmit` 结果见本版本发布回执（release commit 上实测）。
+- Added `tests/unit/request-budget.test.ts`, `tests/unit/tools/plugin-envelope.test.ts`, `tests/unit/proactive-controller-r3.test.ts` and others (PR #24 / #25).
+- Full-suite and `tsc --noEmit` results are in this version's release receipt (measured on the release commit).
 
 ## [6.16.1] - 2026-11-23
 
 ### Fixed
 
-- **postinstall 污染消费者仓库 hooksPath（P0）**：`postinstall` 改为 `node scripts/postinstall-hooks.mjs` —— 仅当包自身是 git 顶层（维护者 checkout）时才以 `git config --local core.hooksPath .githooks` 写入；作为依赖安装（cwd 位于消费者 `node_modules/<pkg>`）或非 git 目录时静默 no-op，不再改写消费者 `.git/config`。6.16.0 窗口内受影响的 claw-mem / devclaw 已恢复为各自维护值（`scripts/git-hooks`）。`files` 白名单加入 `scripts/postinstall-hooks.mjs`，确保发布 tarball 携带脚本（`cce4fb3`）。
+- **postinstall polluting consumer repos' hooksPath (P0)**: `postinstall` changed to `node scripts/postinstall-hooks.mjs` — it writes `git config --local core.hooksPath .githooks` only when the package itself is the git top level (maintainer checkout); when installed as a dependency (cwd inside the consumer's `node_modules/<pkg>`) or in a non-git directory it is a silent no-op and no longer rewrites the consumer's `.git/config`. claw-mem / devclaw, affected during the 6.16.0 window, have been restored to their respective maintained values (`scripts/git-hooks`). The `files` allowlist now includes `scripts/postinstall-hooks.mjs` so the published tarball ships the script (`cce4fb3`).
 
 ### Tests
 
-- 新增 `tests/unit/postinstall-hooks.test.ts` 四案：消费者已有 hooksPath 不被改写 / 消费者未设置仍保持未设置 / 自仓 checkout 设置 `.githooks` / 非 git 目录静默 no-op。
-- 全量 **124 files / 1506 passed / 5 skipped / 0 failed**；`tsc --noEmit` 0 error；`npm run build` ✓；`npm pack --dry-run` 含 `scripts/postinstall-hooks.mjs`。
+- Added four cases in `tests/unit/postinstall-hooks.test.ts`: consumer's existing hooksPath not rewritten / consumer with none set stays unset / own-repo checkout sets `.githooks` / non-git directory is a silent no-op.
+- Full suite **124 files / 1506 passed / 5 skipped / 0 failed**; `tsc --noEmit` 0 error; `npm run build` ✓; `npm pack --dry-run` includes `scripts/postinstall-hooks.mjs`.
 
 ## [6.16.0] - 2026-11-23
 
 ### Added
 
-- **成本/缓存注解账本 + `claw-ctx cost` 查询 CLI（Exo C1）**：压缩成功后向 `<workspace>/.claw-ctx/cost-annotations.jsonl` 追加 JSONL 注解（append-only、fail-open、与会话历史隔离）；新增只读 `claw-ctx cost` 命令，支持窗口聚合、strategy-version A/B 对比、`--json` 输出与 markdown 报告（`9ed6dce`；验收 `回执-edith-clawctx-cost-legibility-acceptance-20261109.md`）。
-- **persisted usage fallback 与 cache-source 契约文档**：进程内 usage 账本缺失时，只读回退读取会话最新 usage 于 `<workspace>/.claw-ctx/usage-ledger.jsonl`；优先级 内存 → 持久 JSONL → null（诚实未知，绝不以假 0 填充）；模块头文档化数据源优先级与宿主持久化契约（`9fee534`）。
-- **transcript 语义宣告 + 幂等 `commitTurn`**：`INFO.transcriptSemantics` 声明 `before-current-turn-entry-v1` / `atomic-idempotent-v1`；新增 `TurnCommitLedger`（按 session 的 JSONL、append+fsync、撕裂尾部容忍、空 key fail-fast、per-session 幂等域）；`commitTurn()` 返回 `committed | duplicate`（`eb2a1d3`，closes #18）。
-- **stage-gate client mode 要求 main push 的 dispatch 记录**：主分支 push 的 client-mode 审计要求 release dispatch 记录（`6a88993`）。
-- **release CJK 预检与发布流程收紧**：`gh release create` 前对 title+body 做 CJK 预检（OBS-2），发布后 gate 保留为 backstop（`86a921b`）；禁止 `--generate-notes` 回落，强制 `--notes-file`（`6561207`）。
+- **Cost/cache annotation ledger + `claw-ctx cost` query CLI (Exo C1)**: after a successful compaction, appends JSONL annotations to `<workspace>/.claw-ctx/cost-annotations.jsonl` (append-only, fail-open, isolated from session history); adds a read-only `claw-ctx cost` command supporting window aggregation, strategy-version A/B comparison, `--json` output and markdown reports (`9ed6dce`; acceptance `receipt-edith-clawctx-cost-legibility-acceptance-20261109.md`).
+- **persisted usage fallback and cache-source contract docs**: when the in-process usage ledger is missing, a read-only fallback reads the session's latest usage from `<workspace>/.claw-ctx/usage-ledger.jsonl`; priority memory → persisted JSONL → null (honest unknown, never filled with a fake 0); module header documents data-source priority and the host persistence contract (`9fee534`).
+- **transcript semantics declaration + idempotent `commitTurn`**: `INFO.transcriptSemantics` declares `before-current-turn-entry-v1` / `atomic-idempotent-v1`; adds `TurnCommitLedger` (per-session JSONL, append+fsync, torn-tail tolerance, empty-key fail-fast, per-session idempotency domain); `commitTurn()` returns `committed | duplicate` (`eb2a1d3`, closes #18).
+- **stage-gate client mode requires dispatch records for main pushes**: client-mode auditing of main-branch pushes requires a release dispatch record (`6a88993`).
+- **release CJK pre-check and tightened release process**: CJK pre-check on title+body before `gh release create` (OBS-2), with the post-release gate kept as a backstop (`86a921b`); `--generate-notes` fallback disallowed, `--notes-file` enforced (`6561207`).
 
 ### Fixed
 
-- **座位制 gate：按席位而非人名放行**：release dispatch 正则接受 Edith（现任 ReleaseAgent）与 Karen（legacy/historical），修复席位置换后 hardcode Karen 导致的任务外 push 被接受；注释与 hint 同步（`6dd16d2`）；push-dispatch 测试断言对齐新 hint（`b01815e`）。
-- **release 审批口径收紧**：requirement 2 改为 `## 批复` 小节内行首 `**RELEASE APPROVED**`；散文中「视为 RELEASE APPROVED」不再算 Peter 批准（`09016de`）。
-- **check-release-cjk 字段解析**：改用 `gh` 的 `name` 字段，并收紧 mock 字段白名单（`35f7a5c`）。
-- **CLI 严格时间界 / 账本校验 / symlink-safe main guard**：区分 missing / empty / bare-flag 的 `--from`/`--to`（exit 2）；`readCostAnnotations` 校验 `cachedTokenShare ∈ [0,1]` 与 `triggerReason` 枚举，非法行计入 badLines；`invokedDirectly()` 对两侧 realpath，修复 npm bin / npx / 全局调用静默 no-op（`4c35e87`）。
-- **cachedTokenShare 接线真实 usage**：由 `usageLedger.getLastMerged` 计算 `cacheRead / (input+cacheRead+cacheCreation)`；无 usage 或 mergedTotal=0 时为 null，avg/delta 跳过未知行（`f3c5a41`）。
-- **KG 实体边界**：多词实体合并把连词（and/or/but）视为边界，避免吞掉下一子句主语；宁可缺失不产生错误主语（`5fdeb0d`）。
-- **context 关系质量过滤**：移除 copula 关系模式，阻止疑问词进入知识图谱（`c63aedf`）。
-- **memory hit score 与 gate 诊断**：hit score 改从 `metadata.retention` 读取；`confidenceReport` 暴露 gate-drop 诊断（`abf0a68`）。
+- **Seat-based gate: admit by seat, not by name**: the release dispatch regex accepts Edith (the current ReleaseAgent) and Karen (legacy/historical), fixing out-of-task pushes being accepted because Karen was hardcoded after the seat changed hands; comments and hints updated in sync (`6dd16d2`); push-dispatch test assertions aligned with the new hint (`b01815e`).
+- **Tighter release approval criteria**: requirement 2 now requires `**RELEASE APPROVED**` at the start of a line inside the `## Approval` section; prose saying "treated as RELEASE APPROVED" no longer counts as Peter's approval (`09016de`).
+- **check-release-cjk field parsing**: switched to `gh`'s `name` field and tightened the mock field allowlist (`35f7a5c`).
+- **CLI strict time bounds / ledger validation / symlink-safe main guard**: distinguish missing / empty / bare-flag `--from`/`--to` (exit 2); `readCostAnnotations` validates `cachedTokenShare ∈ [0,1]` and the `triggerReason` enum, counting invalid lines into badLines; `invokedDirectly()` resolves realpath on both sides, fixing silent no-ops for npm bin / npx / global invocations (`4c35e87`).
+- **cachedTokenShare wired to real usage**: computed from `usageLedger.getLastMerged` as `cacheRead / (input+cacheRead+cacheCreation)`; null when there is no usage or mergedTotal=0, and avg/delta skip unknown rows (`f3c5a41`).
+- **KG entity boundaries**: multi-word entity merging treats conjunctions (and/or/but) as boundaries, avoiding swallowing the subject of the next clause; prefer omission over producing a wrong subject (`5fdeb0d`).
+- **context relation quality filtering**: removed copula relation patterns, preventing interrogative words from entering the knowledge graph (`c63aedf`).
+- **memory hit score and gate diagnostics**: hit score now read from `metadata.retention`; `confidenceReport` exposes gate-drop diagnostics (`abf0a68`).
 
 ### Changed / Chore
 
-- **deps**：hono 4.13.13 → 4.13.18（安全修复，`fe88718`）；minimatch 11.0.1 nested overrides，`npm audit` 0 vulnerabilities（`7a18420`）；dependabot 治理（overrides + dev bumps，high 6→0，`92de2c8`）；openclaw devDep 钉 2026.9.2——2026.9.3+ 要求 Node >=24.16，宿主无法运行 Node 24（`3a30f9d`）。
-- **CI**：`test`（matrix）改名 `test-matrix`，新增 fail-closed 聚合 job `test`；分支保护 contexts 恢复 `lint`/`test`/`build`，不再随 Node matrix 命名漂移（`598e58f`）。
-- **docs**：流程文档化强制英文 notes + CJK gate，移除 fallback 说明（`a57e61b`）。
-- **仓库整理**：删除不再跟踪的 `inbox/` 与 `docs/architecture/` 目录（`5ce4152`、`ee9b014`）。
+- **deps**: hono 4.13.13 → 4.13.18 (security fix, `fe88718`); minimatch 11.0.1 nested overrides, `npm audit` 0 vulnerabilities (`7a18420`); dependabot governance (overrides + dev bumps, high 6→0, `92de2c8`); openclaw devDep pinned to 2026.9.2 — 2026.9.3+ requires Node >=24.16 and the host cannot run Node 24 (`3a30f9d`).
+- **CI**: `test` (matrix) renamed to `test-matrix`, plus a new fail-closed aggregate job `test`; branch protection contexts restored to `lint`/`test`/`build`, no longer drifting with Node matrix naming (`598e58f`).
+- **docs**: process docs now mandate English notes + CJK gate, fallback description removed (`a57e61b`).
+- **Repo cleanup**: deleted the no-longer-tracked `inbox/` and `docs/architecture/` directories (`5ce4152`, `ee9b014`).
 
 ### Tests
 
-- 全量 **123 files / 1502 passed / 5 skipped / 0 failed**；`tsc --noEmit` 0 error；`npm run build` ✓（dist/version.js、dist/openclaw.plugin.json、src/version.ts 等六处版本面 = 6.16.0）。
+- Full suite: **123 files / 1502 passed / 5 skipped / 0 failed**; `tsc --noEmit` 0 error; `npm run build` ✓ (six version surfaces including dist/version.js, dist/openclaw.plugin.json, src/version.ts = 6.16.0).
 
 ## [6.15.1] - 2026-11-05
 
 ### Fixed
 
-- **reset-handoff 静默不可观测**：skip 分支 `debug` → `info`，no-engine 早退补 info 日志（`514e76f`）；默认日志级别下 `stored` / `skipped: <reason>` / `no engine instance` 三态可见。验收：`回执-edith-clawctx-handoff-loglevel-reverify-20261105.md`（双向负控）。
-- **双注册 engineRef split-brain**：`engineRef` 从 register() 闭包提升为 `Symbol.for("claw-ctx.shared-engine-state.v1")` 进程级单例，工厂写、钩子调用时读；register/工厂/reset 日志统一带 `(instance=…, owner=…)`。宿主双注册（`v6.15.0 registered` 每启动两次）下钩子此前恒拿 null 引用，daily reset handoff 从未 stored。验收：`回执-edith-clawctx-engineref-reverify-20261105.md`（双求值探针 + Symbol.for→Symbol 决定性负控）；生产实证 `reset handoff stored (hook=ctx-eqkldz, owner=ctx-jxmqr8)` + episodic 落盘（gateway.log 2026-11-05 13:43）。
+- **reset-handoff silently unobservable**: skip branch `debug` → `info`, added an info log for the no-engine early return (`514e76f`); at the default log level all three states are visible: `stored` / `skipped: <reason>` / `no engine instance`. Acceptance: `receipt-edith-clawctx-handoff-loglevel-reverify-20261105.md` (two-way negative control).
+- **Double-registration engineRef split-brain**: `engineRef` promoted from the register() closure to a process-level singleton via `Symbol.for("claw-ctx.shared-engine-state.v1")`, written by the factory and read at hook invocation; register/factory/reset logs uniformly carry `(instance=…, owner=…)`. Under host double registration (`v6.15.0 registered` twice per startup) hooks previously always got a null reference, so daily reset handoff was never stored. Acceptance: `receipt-edith-clawctx-engineref-reverify-20261105.md` (double-evaluation probe + Symbol.for→Symbol decisive negative control); production evidence `reset handoff stored (hook=ctx-eqkldz, owner=ctx-jxmqr8)` + episodic persistence (gateway.log 2026-11-05 13:43).
 
 ### Tests
 
-- 全量 **119 files / 1456 passed / 5 skipped / 0 failed**；`tsc --noEmit` 与 `tsc -p tsconfig.pi.json --noEmit` 均 0 error；`npm run build` ✓（dist 含 6.15.1，产物证据见 dist/version.js）。
+- Full suite **119 files / 1456 passed / 5 skipped / 0 failed**; `tsc --noEmit` and `tsc -p tsconfig.pi.json --noEmit` both 0 error; `npm run build` ✓ (dist contains 6.15.1; artifact evidence in dist/version.js).
 
 ## [6.15.0] - 2026-11-04
 
 ### Added
 
-- **claim-evidence ledger v2（Structural Digest v2）**：新增 `claims[]` 逐字证据账本——每被删原始消息至多 1 条 claim（≤120 chars），带 `kind` 六类、逐字 `span`（≤512 chars，源内校验失败即弃）、宿主 transcript `entryId` 主键、`sessionId`/`round` 与可选 `seq`；v1 `confirmed/rejected/pitfalls` 保留为可读视图，v1/v2 文本双向解析兼容（v1 解析器自然忽略 `@claim` 行）。每轮上限 20（标识符/决定动词优先），跨轮全局上限 60（FIFO 老化）。实现：`57b2ae2`；验收：`回执-edith-claims-v2-acceptance-20261104.md`、`回执-edith-claims-v2-fixes-reverify-20261104.md`。
-- **通道分离批次 1**：统一 `DerivedMeta` lineage（session summary / structural digest / reset-handoff / checkpoint），压缩摘要与 digest 打派生标记；`_executeCompaction` 源选择剔除派生条目，杜绝 summary-of-summary 漂移。提交：`05b2540`；验收：`回执-edith-channel-separation-acceptance-20261103.md`。
+- **claim-evidence ledger v2 (Structural Digest v2)**: added a verbatim evidence ledger `claims[]` — at most 1 claim per deleted original message (≤120 chars), with six `kind` categories, a verbatim `span` (≤512 chars, discarded if source validation fails), the host transcript `entryId` as primary key, `sessionId`/`round` and an optional `seq`; v1 `confirmed/rejected/pitfalls` are kept as readable views, with bidirectional v1/v2 text parsing compatibility (the v1 parser naturally ignores `@claim` lines). Per-round cap of 20 (identifiers/decision verbs prioritized), cross-round global cap of 60 (FIFO aging). Implementation: `57b2ae2`; acceptance: `回执-edith-claims-v2-acceptance-20261104.md`, `回执-edith-claims-v2-fixes-reverify-20261104.md`.
+- **Channel separation batch 1**: unified `DerivedMeta` lineage (session summary / structural digest / reset-handoff / checkpoint); compaction summaries and digests are tagged as derived; `_executeCompaction` excludes derived entries during source selection, eliminating summary-of-summary drift. Commit: `05b2540`; acceptance: `回执-edith-channel-separation-acceptance-20261103.md`.
 
 ### Fixed
 
-- **digest 预算改用 tiktoken 权威口径**：`serialize.ts` 以 `createTokenCounter("cl100k_base")` 替换 chars/4 估算，并对真实序列化文本做终检；修复 claim-heavy 文本 +18~24%、中文 +116% 的低估（60 条 EN 信号 4073、中文 3998、多轮 4013–4041，均 ≤4096）。
-- **跨面裁剪倒挂**：裁剪 tuple 增加 `surface` 维度（同档视图先裁、claims 后裁），修复 claims 因 confidence 标度不可比而系统性先被裁的问题（密集信号场景 claims 由 7/20 提升至 20/20）。
-- **claims 跨轮线性累积**：`CLAIM_TOTAL_LIMIT=60` + FIFO 老化，5 轮累积封顶 60 并淘汰最老轮。
+- **digest budget now uses tiktoken as the authoritative measure**: `serialize.ts` replaces the chars/4 estimate with `createTokenCounter("cl100k_base")` and performs a final check on the actual serialized text; fixes underestimation of +18~24% for claim-heavy text and +116% for Chinese (60 EN signals 4073, Chinese 3998, multi-round 4013–4041, all ≤4096).
+- **Cross-surface trimming inversion**: added a `surface` dimension to the trimming tuple (same-tier views trimmed first, claims last), fixing the issue where claims were systematically trimmed first because confidence scales are not comparable (in dense-signal scenarios claims went from 7/20 to 20/20).
+- **Linear cross-round accumulation of claims**: `CLAIM_TOTAL_LIMIT=60` + FIFO aging; accumulation over 5 rounds is capped at 60 with the oldest round evicted.
 
 ### Tests
 
-- 最终全量 **119 files / 1453 passed / 5 skipped / 0 failed**；`tsc --noEmit` 与 `tsc -p tsconfig.pi.json --noEmit` 均 0 error；`npm run build` ✓。
+- Final full suite **119 files / 1453 passed / 5 skipped / 0 failed**; `tsc --noEmit` and `tsc -p tsconfig.pi.json --noEmit` both 0 error; `npm run build` ✓.
 
 ### Notes
 
-- v1 文本 parse→serialize 字节幂等（246/246）；`ctx_compact` / `ctx_build` / `ctx_inject` 签名不变；新增字段与文本块均为 additive。
-- 已知非阻塞项：`parseDigest` 仍将 `rounds` 重建为 0（v1 既有，引擎以 derivedMeta.round 维持）；digest token 缓存键为长度+首尾片，理论碰撞安全边界已由 Edith 记录为 P3。
+- v1 text parse→serialize is byte-idempotent (246/246); `ctx_compact` / `ctx_build` / `ctx_inject` signatures unchanged; new fields and text blocks are all additive.
+- Known non-blocking items: `parseDigest` still rebuilds `rounds` as 0 (pre-existing in v1; the engine maintains it via derivedMeta.round); the digest token cache key is length + head/tail fragments, and the theoretical collision safety boundary has been recorded by Edith as P3.
 
 ## [6.14.0] - 2026-11-03
 
 ### Added
 
-- **reset-boundary continuity handoff（新能力）**：2026-11-03 连续性事故的根因是 OpenClaw 每日 session reset 截断 live window，且 reset 后没有任何 re-injection（该路径不经过 compaction）。新增 host `before_reset` hook 捕获 session summary；冷启动 `assemble()` 惰性 bootstrap resume history，使 `[Session History]` 在 reset/restart 后仍非空（`1d523c7`）。
-- **handoff 标识账本**：additive payload 新增 pending files / ids（`task-` / `pipeline-` / `回执-` / `receipt-` 前缀与文件扩展名 token，各 20 上限）与 recentUserMessages（最近 3 条用户消息、各 300 字符）；full / compact / default 三条 reinjection 路径统一渲染为 `Open items:`；旧 payload 无新字段时输出不变（`a598eeb`）。
+- **reset-boundary continuity handoff (new capability)**: the root cause of the 2026-11-03 continuity incident was that OpenClaw's daily session reset truncated the live window, and there was no re-injection after reset (that path does not go through compaction). Added a host `before_reset` hook to capture the session summary; cold-start `assemble()` lazily bootstraps resume history so that `[Session History]` remains non-empty after reset/restart (`1d523c7`).
+- **handoff identifier ledger**: the additive payload adds pending files / ids (`task-` / `pipeline-` / `回执-` / `receipt-` prefixes and file-extension tokens, each capped at 20) and recentUserMessages (the 3 most recent user messages, 300 chars each); the full / compact / default reinjection paths all render uniformly as `Open items:`; output is unchanged for old payloads lacking the new fields (`a598eeb`).
 
 ### Fixed
 
-- **标识截断方向**：抽取改为 newest-first，20 上限保留最近工作的标识；共享 `openItemsOf()` 做跨 files/ids 精确去重与后缀吸收（更长形式优先），三条路径口径一致；`MEMORY.md` 运行时模板加入 `.gitignore`（`2f167c4`）。
-- **负载型 perf 假红**：8 个 performance describe 全部改为 sequential，阈值统一为实测峰值的 3× 余量；不引入 retry / skip / 软断言，受控实验确认真实回归仍会转红（`3c19b55`）。
+- **Identifier truncation direction**: extraction changed to newest-first, so the cap of 20 retains identifiers from the most recent work; a shared `openItemsOf()` performs exact dedup across files/ids plus suffix absorption (longer forms preferred), keeping all three paths consistent; `.gitignore` added to the `MEMORY.md` runtime template (`2f167c4`).
+- **Load-induced false-red perf tests**: all 8 performance describes switched to sequential, with thresholds unified at a 3× margin over measured peaks; no retry / skip / soft assertions introduced, and controlled experiments confirm genuine regressions still turn red (`3c19b55`).
 
 ### Tests
 
-- 最终全量 **117 files / 1423 passed / 5 skipped / 0 failed**；Jarvis + Edith 合计 **5 轮连续全量 0 failed**。
-- `npm run build` ✓；`tsc --noEmit` 与 `tsc -p tsconfig.pi.json --noEmit` 均 0 error；`audit-stage-gate.sh --mode=repo` EXIT=0。
+- Final full run: **117 files / 1423 passed / 5 skipped / 0 failed**; Jarvis + Edith combined: **5 consecutive full runs with 0 failed**.
+- `npm run build` ✓; both `tsc --noEmit` and `tsc -p tsconfig.pi.json --noEmit` report 0 errors; `audit-stage-gate.sh --mode=repo` EXIT=0.
 
 ### Notes
 
-- 已知边界：summary 为 topic-level（标识可能丢）；daily 自动 reset 是否触发 hook 仍需 gateway 重启后的活体验证；标识抽取仅覆盖前缀形状 token；单条消息内部仍按自然顺序截断；2–3× 的 perf 回归可能落入 3× 阈值盲区。
-- `ctx_compact` / `ctx_build` / `ctx_inject` 签名不变；新增字段为 additive，旧 payload 与旧输出保持兼容。
-- **安全观察（非本批引入）**：运行时依赖未变（仅 `js-tiktoken`）；全量 `npm audit` 报告 25 个 dev-only advisories（`openclaw` / `vitest` / `eslint` / `typedoc` 链），不随发布包分发。`npm audit --omit=dev` 因 npm quick audit endpoint 退役未能取得结果，不将其误记为 0。
+- Known boundaries: summary is topic-level (identifiers may be lost); whether the daily auto-reset triggers the hook still needs live verification after a gateway restart; identifier extraction only covers prefix-shaped tokens; truncation within a single message still follows natural order; a 2–3× perf regression may fall into the blind spot of the 3× threshold.
+- Signatures of `ctx_compact` / `ctx_build` / `ctx_inject` unchanged; new fields are additive, old payloads and old outputs remain compatible.
+- **Security observation (not introduced by this batch)**: runtime dependencies unchanged (`js-tiktoken` only); full `npm audit` reports 25 dev-only advisories (`openclaw` / `vitest` / `eslint` / `typedoc` chains), not distributed with the release package. `npm audit --omit=dev` could not return results because the npm quick audit endpoint was retired — do not misrecord that as 0.
 
 ## [6.13.3] - 2026-10-10
 
 ### Fixed
 
-- **dependabot #64（HIGH）——`@modelcontextprotocol/sdk` 版本 floor**：MCP TypeScript SDK 的 OAuth client 可能向由 MCP server 选定的授权服务器发送凭据（GHSA-6qxp-vccf-f47h，影响 `1.12.0 – 1.30.1`）。本仓仅**经 dev 域传递链**暴露（`openclaw` / `@earendil-works/pi-agent-core` → `@google/genai` → sdk@1.30.0；运行时 `dependencies` 仅 `js-tiktoken`，`npm audit --omit=dev` 修复前即为 0）。处置：`package.json` 新增 **floor 语义 override** `"@modelcontextprotocol/sdk": ">=1.31.0"`（**不锁上限**），确定性再生 lock → 全部解析到 **`1.32.1`**（4 个解析点 deduped/overridden，无逃逸）。修复后 `npm audit` 全量 **0**。零运行时依赖改动。
-- **OBS-V6132-1 判例加强（LOW，判例强度）**：v6.13.2 的 pre-push 判例「faithful GNU shim — stale receipts still rejected」在原（未修）码下也绿——旧码经 shell 整数报错路径拒绝，恰好得出与修复态相同的拒绝理由，**无鉴别力**。现保留原断言并加一条只在修复后成立的读数断言 `expect(r.out).not.toContain("integer expression expected")`；revert-and-restore 复证：回退旧 `mtime_of` 该判例转红、恢复后复绿。
+- **dependabot #64 (HIGH) — `@modelcontextprotocol/sdk` version floor**: the MCP TypeScript SDK's OAuth client may send credentials to an authorization server chosen by the MCP server (GHSA-6qxp-vccf-f47h, affecting `1.12.0 – 1.30.1`). This repo is exposed only **via a dev-scope transitive chain** (`openclaw` / `@earendil-works/pi-agent-core` → `@google/genai` → sdk@1.30.0; runtime `dependencies` contain only `js-tiktoken`, and `npm audit --omit=dev` was already 0 before the fix). Disposition: added a **floor-semantics override** `"@modelcontextprotocol/sdk": ">=1.31.0"` to `package.json` (**no upper bound pinned**), deterministic lock regeneration → all resolved to **`1.32.1`** (4 resolution points deduped/overridden, no escapes). After the fix, full `npm audit` is **0**. Zero runtime dependency changes.
+- **OBS-V6132-1 test-case hardening (LOW, case strength)**: v6.13.2's pre-push case "faithful GNU shim — stale receipts still rejected" also went green under the original (unfixed) code — the old code rejected via the shell integer-error path, coincidentally yielding the same rejection reason as the fixed state, so it had **no discriminating power**. The original assertion is retained plus one reading assertion that holds only after the fix: `expect(r.out).not.toContain("integer expression expected")`; revert-and-restore re-verification: reverting to the old `mtime_of` turns the case red, restoring turns it green again.
 
 ### Tests
 
-- 判例为**原地加强**（非新增），全量 **114 files / 1409 passed / 0 failed / 5 skipped**（与 v6.13.2 基线持平）；`npm run build` ✓、`tsc --noEmit` clean、`audit-stage-gate.sh --mode=repo` EXIT=0；`npm audit` 与 `npm audit --omit=dev` 均 **0**；零运行时依赖改动。
+- The case was **hardened in place** (not newly added); full run **114 files / 1409 passed / 0 failed / 5 skipped** (on par with the v6.13.2 baseline); `npm run build` ✓, `tsc --noEmit` clean, `audit-stage-gate.sh --mode=repo` EXIT=0; both `npm audit` and `npm audit --omit=dev` are **0**; zero runtime dependency changes.
 
 ## [6.13.2] - 2026-10-10
 
 ### Fixed
 
-- **`mtime_of` GNU 可移植化（`.githooks/pre-push` + `tools/audit-stage-gate.sh`）**：旧写法 BSD-first 的 `m=$(stat -f %m …) || m=$(stat -c %Y …)` 在 GNU stat 下**永不触发回退**——`stat -f %m` 退 0 并吐出非数字，垃圾值进入批次窗口的整数比较（`-ge`/`-lt`）→ 报 `integer expression expected` → 在 ubuntu 上 **fail-closed 误拒**。现改为 GNU-first（`stat -c %Y` 优先）+ 数字守卫 `case "$m" in ''|*[!0-9]*) m=0`，**只改取值侧，窗口断言语义不变**；零新依赖、POSIX sh。（devclaw v10.3.2 同型热修 `52363ad1` 的移植）
+- **GNU portability for `mtime_of` (`.githooks/pre-push` + `tools/audit-stage-gate.sh`)**: the old BSD-first form `m=$(stat -f %m …) || m=$(stat -c %Y …)` **never triggers the fallback** under GNU stat — `stat -f %m` exits 0 and emits non-numeric output, so garbage enters the integer comparisons of the batch window (`-ge`/`-lt`) → reports `integer expression expected` → **fail-closed false rejection** on ubuntu. Now switched to GNU-first (`stat -c %Y` takes priority) plus a numeric guard `case "$m" in ''|*[!0-9]*) m=0`; **only the value-fetching side changed, window assertion semantics unchanged**; zero new dependencies, POSIX sh. (Port of the same-shape hotfix `52363ad1` in devclaw v10.3.2.)
 
 ### Tests
 
-- 门禁两套测试 **61 passed**（本批 +5 判例）：忠实 GNU 垫片（真实 mtime → 窗口数学不变）+ 非数字垫片探测（垃圾 → 0，无 shell 整数报错）。判别力复证：临时回退旧码 → 4 failed（4 条 shim 判例转红并复现 `integer expression expected`），完整还原后复归 61 passed。
-- 全量 **114 files / 1409 passed / 0 failed / 5 skipped**；`tsc --noEmit` clean；零新依赖。
+- Both gate test suites: **61 passed** (+5 cases in this batch): faithful GNU shim (real mtime → window math unchanged) + non-numeric shim probe (garbage → 0, no shell integer error). Discriminating-power re-verification: temporarily reverting to the old code → 4 failed (the 4 shim cases turn red and reproduce `integer expression expected`), fully restored back to 61 passed.
+- Full run **114 files / 1409 passed / 0 failed / 5 skipped**; `tsc --noEmit` clean; zero new dependencies.
 
 ## [6.13.1] - 2026-10-09
 
 ### Fixed
 
-- **批准件 canonical 目录收窄（`inbox/inbox-release/` 单目录）**：pre-push / `audit-stage-gate.sh` 的 req2（Peter 发布批准）扫描面由「`inbox/inbox-plan/` 或 `inbox/inbox-release/`」收窄为 **`inbox/inbox-release/` 单目录**（Peter 2026-10-09 15:35 裁定：宽收面是 bug——批准件属 RELEASE 工件，v6.10.3–v6.12.0 先例均在该目录）。**CX-4 / CX-14 双 claim 防护与批窗口语义不变**；漂移到 `inbox-plan/` 的批准件现被**拒绝**（fail-closed）。
-- **audit no-op 修复（Karen 发布观察 3）**：推送成功后再以 `--mode=client` 复跑同一 (local, remote) 时不再把批次窗口退化为 `wstart=0`（旧行为会把 v6.11/v6.12 时代的政策前缺口误报为红）；现与真实 hook 的 `continue` 语义对齐，显式输出 `stage-gate no-op (nothing to push)` 且 **rc=0**。
+- **Approval-artifact canonical directory narrowed (single `inbox/inbox-release/` directory)**: the req2 (Peter release approval) scan surface in pre-push / `audit-stage-gate.sh` is narrowed from "`inbox/inbox-plan/` or `inbox/inbox-release/`" to the **single `inbox/inbox-release/` directory** (Peter's ruling, 2026-10-09 15:35: the wide scan surface was a bug — approval artifacts are RELEASE artifacts, and all v6.10.3–v6.12.0 precedents live in that directory). **CX-4 / CX-14 dual-claim protection and batch-window semantics unchanged**; approval artifacts drifting into `inbox-plan/` are now **rejected** (fail-closed).
+- **audit no-op fix (Karen release observation 3)**: re-running the same (local, remote) with `--mode=client` after a successful push no longer degrades the batch window to `wstart=0` (the old behavior falsely reported pre-policy gaps from the v6.11/v6.12 era as red); it now aligns with the real hook's `continue` semantics, explicitly emitting `stage-gate no-op (nothing to push)` with **rc=0**.
 
 ### Tests
 
-- 门禁两套测试 **56 passed**（漂移文件被拒 / canonical 被收 / no-op rc=0）；全量 **114 files / 1404 passed / 0 failed / 5 skipped**；`tsc --noEmit` clean；零新依赖。
+- Both gate test suites: **56 passed** (drifted file rejected / canonical accepted / no-op rc=0); full run: **114 files / 1404 passed / 0 failed / 5 skipped**; `tsc --noEmit` clean; zero new dependencies.
 
 ## [6.13.0] - 2026-10-09
 
 ### Added
 
-- **P1 —— 阶段进度触发（`StageProgressTrigger`）**：boundary-weighted 压缩阈值。宿主提供的阶段迁移（非空 A→B）标记安全压缩点；`adjustThreshold` **每次评估即消费**该边界（钉死项：错失 floor 的边界不在下一阶段补用），带 `minTokens` floor 与单一重标定面（W3 预留）。默认 **off** → 关闭态与 v6.11.x 字节等价。
-- **P3 —— continuation 守卫（`ContinuationGuard`）**：压缩后窗口守卫，三个纯函数基础检测器（redo-loop / refetch-summarized / plan-restatement），warn-only sidecar；构造参数 `detectors[]` = v6.14.0 W4 扩展位；单趟解析备忘；`windowTurns` 到期自动 disarm。
-- **CI `perf` 通道接入 P1/P3 夹具**（`ci.yml` perf job，仍**仅 `workflow_dispatch`**）：`tests/performance/p13-paired-overhead-benchmark.mjs` —— A existing / Boff default / Bon armed 配对 CPU 采样 + 噪声地板 + amortized(on) 口径，数值落 job summary。
-- **CX-20 —— 每仓独立 gates 槽位**：`.githooks/pre-push` 改读 `~/.openclaw/gates/<repo>.json`（legacy 共享 `gates.json` 保留为读回退并打印迁移提示；`OPENCLAW_GATES_FILE` 仍显式优先）；新增 `scripts/migrate-gates.sh` 与 151 行单测。修复 2026-10-07 多仓并发发布互踩槽位的真实事故。
+- **P1 —— stage-progress trigger (`StageProgressTrigger`)**: boundary-weighted compaction threshold. Host-provided stage transitions (non-empty A→B) mark safe compaction points; `adjustThreshold` **consumes the boundary on every evaluation** (pinned item: a boundary that misses the floor is not carried over into the next stage), with a `minTokens` floor and a single recalibration surface (reserved for W3). Default **off** → the disabled state is byte-equivalent to v6.11.x.
+- **P3 —— continuation guard (`ContinuationGuard`)**: post-compaction window guard, three pure-function base detectors (redo-loop / refetch-summarized / plan-restatement), warn-only sidecar; constructor parameter `detectors[]` = extension slot for v6.14.0 W4; single-pass parse memoization; auto-disarm when `windowTurns` expires.
+- **CI `perf` channel wired to P1/P3 fixtures** (`ci.yml` perf job, still **`workflow_dispatch` only**): `tests/performance/p13-paired-overhead-benchmark.mjs` —— paired CPU sampling of A existing / Boff default / Bon armed + noise floor + amortized(on) accounting, with figures written to the job summary.
+- **CX-20 —— per-repo independent gates slots**: `.githooks/pre-push` now reads `~/.openclaw/gates/<repo>.json` (the legacy shared `gates.json` is kept as a read fallback and prints a migration hint; `OPENCLAW_GATES_FILE` still takes explicit precedence); added `scripts/migrate-gates.sh` plus 151 lines of unit tests. Fixes the real 2026-10-07 incident where concurrent multi-repo releases clobbered each other's slots.
 
 ### Fixed
 
-- **OBS-3 —— `stripSummaryScaffold` 单点口径**：legacy 摘要尾句 `[Compacted History …] Continue with the current task …` 命中 `continue` 关键词 → `missingNext` **结构性假阴性**（旧行为 0% 计入）。现以固定、作者可控的脚手架子句统一剥离，**P4 metrics 与 P3 detectors 共用同一筛查定义**。核对：legacy 尾句 → 计入 100%；三段式**空值** → 计入 100%；三段式有值 → 0%；用户内容含关键词 → 不被剥离（命中）。
+- **OBS-3 —— single-source accounting for `stripSummaryScaffold`**: the legacy summary trailer `[Compacted History …] Continue with the current task …` matched the `continue` keyword → **structural false negative** in `missingNext` (old behavior counted 0%). Now a fixed, author-controlled scaffold clause is stripped uniformly, so **P4 metrics and P3 detectors share the same screening definition**. Verified: legacy trailer → counted 100%; three-part form **empty** → counted 100%; three-part form populated → 0%; user content containing the keyword → not stripped (matched).
 
 ### Notes
 
-- **性能（CI 权威口径，run `37898544346`，loadavg 1.44 干净机）**：发货默认档 Boff vs A **−0.21%（PASS）**；armed 摊薄 **0.29% ≪ 2% 预算（PASS）**；armed 原始 4.75% **< 本 run 噪声地板 6.46%**（不可判，以摊薄口径为准，§6.5 条件本就按此设计）。
-- **§6.5 旧基准如实附记**：同 run 旧基准 delta **4.53% vs 预算 <2%（OVER）**——系 v6.11/v6.12 既有特性，**与本批无关**；「2% 硬门」语义问题登记待 Peter 裁（不属 v6.13.0 判据）。
-- **P5 面零实现**（与本批裁定一致，独立单排后）；W1~W6 零实现，W3 仅注释声明「v6.14.0 回填复标」。
-- 本批 `ctx_compact` / `ctx_build` / `ctx_inject` 签名不变；默认配置下 engine 输出与 v6.11.x **字节等价**（golden `v6.10.4` fixture 复验 14 passed）。
+- **Performance (authoritative CI accounting, run `37898544346`, clean machine at loadavg 1.44)**: shipping default Boff vs A **−0.21% (PASS)**; armed amortized **0.29% ≪ 2% budget (PASS)**; armed raw 4.75% **< this run's noise floor of 6.46%** (indeterminate; the amortized figure governs, which is exactly how the §6.5 condition was designed).
+- **§6.5 legacy benchmark recorded faithfully**: in the same run the legacy benchmark delta was **4.53% vs a <2% budget (OVER)** — attributable to existing v6.11/v6.12 features, **unrelated to this batch**; the "2% hard gate" semantics question is logged pending Peter's ruling (not part of the v6.13.0 acceptance criteria).
+- **Zero implementation on the P5 surface** (consistent with this batch's ruling, deferred to its own separate slot); zero implementation for W1~W6, with W3 carrying only a comment declaring "backfill recalibration in v6.14.0".
+- The `ctx_compact` / `ctx_build` / `ctx_inject` signatures are unchanged in this batch; under default configuration the engine output is **byte-equivalent** to v6.11.x (golden `v6.10.4` fixture re-verified, 14 passed).
 
 ### Tests
 
-- 114 files / **1400 passed, 0 failed, 5 skipped**；`tsc --noEmit` clean；本批 +22 单测（钉死项同轮失效、OBS-3 两条件、窗口过期、W4 注入）；**零新依赖**（`package.json` / lock 依赖 diff 0 行）。
+- 114 files / **1400 passed, 0 failed, 5 skipped**; `tsc --noEmit` clean; this batch +22 unit tests (pinned items expiring in the same round, OBS-3 two conditions, window expiry, W4 injection); **zero new dependencies** (`package.json` / lock dependency diff 0 lines).
 
 ## [6.12.0] - 2026-10-07
 
 ### Added
 
-- **CX-18 —— §6.5 性能夹具入库 + CI `perf` 通道（手动）**：
-  - `tests/performance/paired-compaction-benchmark.mjs`：§6.5 口径正式化——pretrim 60 消息夹具、A=legacy / B=three-section+record **交替 10 轮**、`process.cpuUsage` 配对采样、取 median，支持 `--json`，并写入 `GITHUB_STEP_SUMMARY` markdown 表；无 `.test.` 后缀 → **不进 vitest 常规集合**。
-  - `ci.yml` 新增 **`perf` job**：**仅 `workflow_dispatch`** 触发（push / PR 路径**零膨胀**），跑 build + 基准，数值落 job summary。
-  - **首次 dispatch 实测**（run `37574041315`，CI ubuntu，load 0.78）：A legacy **2.1809 ms/op**、B three-section+record **2.3511 ms/op** → **median delta 6.00%**（预算 <2% → **OVER**）。
-- **OBS-F —— `release-notes/` 出 gitignore，CX-15 二态 body 首次可生效**：新增顶层 `release-notes/`（+`README.md`）并确保**不被 ignore**（`docs/` 整目录在 `.gitignore` 中，旧 `docs/releases/<tag>.md` 在 CI 上恒不存在）；CX-15 二态路径由 `docs/releases/<tag>.md` **迁移至 `release-notes/<tag>.md`**，脚本与单测同步（5/5 绿）。本批起发布方可在 bump commit 内落 `<tag>.md`，CI 即走 **`--notes-file`** 分支。
+- **CX-18 —— §6.5 performance fixture committed + CI `perf` channel (manual)**:
+  - `tests/performance/paired-compaction-benchmark.mjs`: formalizes the §6.5 methodology — pretrim 60-message fixture, A=legacy / B=three-section+record **alternating for 10 rounds**, paired sampling via `process.cpuUsage`, take the median, supports `--json`, and writes a markdown table to `GITHUB_STEP_SUMMARY`; no `.test.` suffix → **not part of the regular vitest suite**.
+  - `ci.yml` adds a **`perf` job**: triggered **only by `workflow_dispatch`** (**zero bloat** on push / PR paths), runs build + benchmark, numbers land in the job summary.
+  - **First dispatch measurement** (run `37574041315`, CI ubuntu, load 0.78): A legacy **2.1809 ms/op**, B three-section+record **2.3511 ms/op** → **median delta 6.00%** (budget <2% → **OVER**).
+- **OBS-F —— `release-notes/` removed from gitignore, CX-15 two-state body can take effect for the first time**: added top-level `release-notes/` (+`README.md`) and ensured it is **not ignored** (the entire `docs/` directory is in `.gitignore`, so the old `docs/releases/<tag>.md` never exists on CI); the CX-15 two-state path **migrated from `docs/releases/<tag>.md` to `release-notes/<tag>.md`**, scripts and unit tests updated in sync (5/5 green). Starting with this batch, releasers can land `<tag>.md` inside the bump commit, and CI will then take the **`--notes-file`** branch.
 
 ### Fixed
 
-- **PR #15（Dependabot）合并**：dev 传递依赖 `proxy-addr` 2.0.7→2.0.8、`source-map-js` 1.2.1→1.2.2（均 patch 级），**无 manifest / runtime 变化**；合并 commit `51f7f09`。
+- **PR #15 (Dependabot) merged**: dev transitive dependencies `proxy-addr` 2.0.7→2.0.8, `source-map-js` 1.2.1→1.2.2 (both patch level), **no manifest / runtime changes**; merge commit `51f7f09`.
 
 ### Notes
 
-- **CX-19 —— 持久化写路径探路（只探不改，`src/` 零改动、零新依赖）**：`tests/performance/persist-write-exp.mjs` 三路对照（line 325B、n=5000、reps=5）：
+- **CX-19 —— persistence write-path exploration (probe only, no changes; zero changes to `src/`, zero new dependencies)**: `tests/performance/persist-write-exp.mjs` three-way comparison (line 325B, n=5000, reps=5):
 
-  | impl | µs/op | vs 现行 |
+  | impl | µs/op | vs current |
   |------|:-----:|:-------:|
-  | A `appendFileSync`/条（现行） | 121.6 ~ 127.2 | — |
-  | B fd 复用（open 一次 + `writeSync`） | 13.8 ~ 15.2 | **−88.0% ~ −88.7%** |
-  | C 缓冲 ×64 | 2.2 ~ 2.8 | −97.8% ~ −98.3% |
+  | A `appendFileSync`/record (current) | 121.6 ~ 127.2 | — |
+  | B fd reuse (open once + `writeSync`) | 13.8 ~ 15.2 | **−88.0% ~ −88.7%** |
+  | C buffered ×64 | 2.2 ~ 2.8 | −97.8% ~ −98.3% |
 
-  - **三路互证**：Edith 3 轮（−88.1 / −88.7 / −88.0%）、Friday 本机（139.5 → 15.3 µs，−89%）、Jarvis CI 侧（133 → 14 µs，−89%）。
-  - **归因（数据说话）**：固定成本在 per-call **open + close**，非 fs 吞吐、且与负载无关——CI delta 6% × 2.18 ms ≈ **130 µs/record**，与 impl A 的 133 µs/record 严丝合缝。
-- **§D 口径（如实）**：现行 CI delta = **6.00%（OVER，预算 <2%）**；impl B 修正**未随本版落地**，随 **v6.13.0**；**§D (a) 条件豁免保持开放**。
-- 本批为**测量 / 基建批**：无用户可见行为变更；`ctx_compact` / `ctx_build` / `ctx_inject` 签名不变。
+  - **Three-way cross-validation**: Edith 3 rounds (−88.1 / −88.7 / −88.0%), Friday local machine (139.5 → 15.3 µs, −89%), Jarvis on the CI side (133 → 14 µs, −89%).
+  - **Attribution (let the data speak)**: the fixed cost lies in per-call **open + close**, not fs throughput, and is independent of load — CI delta 6% × 2.18 ms ≈ **130 µs/record**, matching impl A's 133 µs/record exactly.
+- **§D methodology (as-is)**: current CI delta = **6.00% (OVER, budget <2%)**; the impl B fix **did not land in this version**, it ships with **v6.13.0**; **the §D (a) conditional exemption remains open**.
+- This batch is a **measurement / infrastructure batch**: no user-visible behavior changes; `ctx_compact` / `ctx_build` / `ctx_inject` signatures unchanged.
 
 ### Tests
 
-- 111 files / **1367 passed, 0 failed, 5 skipped**；`tsc --noEmit` clean；新增 `.mjs` 探针不计入 vitest 集合；`release-idempotency.test.ts` 5/5（路径迁移后）。
+- 111 files / **1367 passed, 0 failed, 5 skipped**; `tsc --noEmit` clean; the new `.mjs` probes are not counted in the vitest suite; `release-idempotency.test.ts` 5/5 (after the path migration).
 
 ## [6.11.2] - 2026-10-07
 
 ### Added
 
-- **CX-16 —— stage-gate 审计脚本双 mode + CI `release` job（服务端化）**：
-  - `tools/audit-stage-gate.sh` 双模式：`--mode=client` 为原 `check_main` 的**逐字迁移**（窗口计算、四项校验、§D(c) warns、输出文案全保留，双端单点同源）；`--mode=repo` 校验**入库面**五项（hook 存在 + `sh -n` 语法、golden 夹具、版本三点一致、`.DS_Store` 零跟踪、关键夹具存在）。
-  - `pre-push` 薄壳化（脚本定位随 hook 自身位置；数据根仍随 `ROOT`），**41 用例零改动全绿** = 重构等价达成。
-  - `ci.yml` 新增 **`release` job**（main push：build + vitest（排除 performance）+ `--mode=repo` 审计）并加 `workflow_dispatch` 干跑通道；`release.yml` 的 job 更名 `release-tag`。分支规则集零改动——此前 main 上恒"expected 而缺失"的必检 `release` **终于有了真实来源**（OBS-A 结构性收口）。
-  - **校验面如实声明**：CI 校验的是**入库面**（版本面/夹具面）；**回执面（`inbox/`）不随版本入库**，故回执校验仍留**客户端纪律层**（defense-in-depth 已知缺口 #5）。
-- **Ledger 持久化**：`recordCompactionQuality` 尾部单点写入 JSONL（`<workspace>/.claw-ctx/compaction-quality.jsonl`，`{"k":"cq",…}`）；内存字节计数 >512KB 触发单级轮转 `.1`；**fail-open**——一切 fs 失败只进 `report.persist.writeErrors`，绝不抛进压缩路径。`doctor` 跨进程经 `loadCompactionQuality`（JSONL 重放，坏行计数）+ `mergeCompactionQuality`（绝对计数无损合并），报告/表格/`--json` 的 `compactionQuality` = 磁盘 ∪ 进程，显式 `source: disk|in-process|disk+in-process`；开关 `persistCompactionQuality` 默认 true。
+- **CX-16 —— stage-gate audit script dual mode + CI `release` job (server-side)**:
+  - `tools/audit-stage-gate.sh` dual mode: `--mode=client` is a **verbatim migration** of the original `check_main` (window computation, four checks, §D(c) warns, output wording all preserved; single source shared by both ends); `--mode=repo` validates five **committed-surface** items (hook exists + `sh -n` syntax, golden fixtures, version consistency across three places, zero tracked `.DS_Store`, key fixtures present).
+  - `pre-push` reduced to a thin shell (script located relative to the hook's own location; data root still follows `ROOT`), **all 41 cases green with zero changes** = refactor equivalence achieved.
+  - `ci.yml` adds a **`release` job** (main push: build + vitest (excluding performance) + `--mode=repo` audit) plus a `workflow_dispatch` dry-run channel; the job in `release.yml` renamed to `release-tag`. Zero changes to branch rulesets — the required `release` check that was previously always "expected but missing" on main **finally has a real source** (OBS-A structurally closed out).
+  - **Validation scope stated honestly**: CI validates the **committed surface** (version surface / fixture surface); **the receipt surface (`inbox/`) is not committed with the version**, so receipt validation remains at the **client-side discipline layer** (defense-in-depth known gap #5).
+- **Ledger persistence**: `recordCompactionQuality` writes JSONL at a single point at its tail (`<workspace>/.claw-ctx/compaction-quality.jsonl`, `{"k":"cq",…}`); in-memory byte count >512KB triggers single-level rotation to `.1`; **fail-open** — all fs failures only go into `report.persist.writeErrors`, never thrown into the compaction path. Across processes, `doctor` uses `loadCompactionQuality` (JSONL replay, bad-line counting) + `mergeCompactionQuality` (lossless merge of absolute counts); `compactionQuality` in reports/tables/`--json` = disk ∪ process, with explicit `source: disk|in-process|disk+in-process`; the `persistCompactionQuality` switch defaults to true.
 
 ### Fixed
 
-- **CX-14 —— approval actor 签名（dual-claim 判据修正）**：approval 分支的排除条件由「内容含 `Stage.*TEST` 字样」改为「**回执作者签名** `From.*:.*(TestAgent|Edith)`」——**正文引用**所据件 TEST 字样的真审批不再被误杀；`From: TestAgent` 且 `Approver: Peter` 同文件的**真双 claim** 拦截保留。（即 v6.11.0 发布受阻根因的修复。）
-- **CX-15 —— GH Release 幂等化**：`scripts/release-idempotency.sh` 改用 **list+tag 全量判定**（绕开 `gh release view` 对 draft 的可见性缺陷——即 v6.11.0 的重复 Release 事件），创建前后**双查**，`count≠1` 即 FATAL（双 Release 从人工发现升级为 CI 红）；body 二态：`docs/releases/<tag>.md` 存在则用 `--notes-file`，否则 `--generate-notes` + 显式「publisher may PATCH」兜底。
-- **CX-17 —— boundary 写序（测试夹具竞态）**：`CX-9: window boundary` 用例改为**先提交批次、后写回执/审批**，使 `receipt mtime ≥ batch start` 由构造保证（无时间旅行）。修复前本机 5 轮 4 红，修复后 boundary **20/20 连跑零红**、全量 **5/5 轮全绿**。
+- **CX-14 —— approval actor signature (dual-claim criterion fix)**: the exclusion condition for the approval branch changed from "content contains the string `Stage.*TEST`" to "**receipt author signature** `From.*:.*(TestAgent|Edith)`" — genuine approvals whose **body quotes** the TEST string of a referenced document are no longer killed by mistake; interception of **genuine dual claims** with `From: TestAgent` and `Approver: Peter` in the same file is retained. (I.e., the fix for the root cause that blocked the v6.11.0 release.)
+- **CX-15 —— GH Release idempotency**: `scripts/release-idempotency.sh` now uses **full list+tag determination** (working around `gh release view`'s visibility defect for drafts — i.e., the duplicate Release event in v6.11.0), with a **double check** before and after creation; `count≠1` is FATAL (duplicate Releases escalate from manual discovery to a red CI); body has two states: if `docs/releases/<tag>.md` exists, use `--notes-file`, otherwise `--generate-notes` plus an explicit "publisher may PATCH" fallback.
+- **CX-17 —— boundary write ordering (test fixture race)**: the `CX-9: window boundary` case now **commits the batch first, then writes the receipt/approval**, so `receipt mtime ≥ batch start` is guaranteed by construction (no time travel). Before the fix, 4 of 5 local rounds were red; after the fix, boundary ran **20/20 consecutive times with zero red**, and the full suite was **green in 5/5 rounds**.
 
 ### Notes
 
-- **Ledger 性能口径（§D，如实）**：本机高负载（load ≈9）实测交付版 `three + record + sync append` **11.07%**（轮间 4.0~21.0%）；归因分测证明差额**全部**来自 `appendFileSync` syscall 放大（`bare appendFileSync` 180B = 157~158μs/op；record 本体 5.2~6.4μs/op）。正常负载预期 persist 增量 **≈1% < 2%** 预算。async 退路实测无改善（`process.cpuUsage` 含 fs 线程池）且削弱读写确定性 → 已回滚。
-- **fail-open 语义**：持久化失败**不影响**压缩主路径；`persist{path, writeErrors, bytes, rotated}` 可读。
-- 本批为**基建批**，无用户可见行为变更；`ctx_compact` / `ctx_build` / `ctx_inject` 签名不变。
+- **Ledger performance figures (§D, as measured)**: under high local load (load ≈9), the shipped version's `three + record + sync append` measured **11.07%** (4.0~21.0% across rounds); attribution sub-measurements prove the difference comes **entirely** from `appendFileSync` syscall amplification (`bare appendFileSync` 180B = 157~158μs/op; record itself 5.2~6.4μs/op). Under normal load the expected persist increment is **≈1% < 2%** budget. The async fallback showed no improvement in measurement (`process.cpuUsage` includes the fs thread pool) and weakened read/write determinism → rolled back.
+- **fail-open semantics**: persistence failure **does not affect** the main compaction path; `persist{path, writeErrors, bytes, rotated}` is readable.
+- This batch is an **infrastructure batch** with no user-visible behavior changes; the signatures of `ctx_compact` / `ctx_build` / `ctx_inject` are unchanged.
 
 ### Tests
 
-- 111 files / **1367 passed, 0 failed, 5 skipped**；`tsc --noEmit` clean；hook 用例 42（41 + CX-14 引述用例）；audit 脚本 10 用例（repo mode 6 分支 + client/hook rc 对照 4 组）。
+- 111 files / **1367 passed, 0 failed, 5 skipped**; `tsc --noEmit` clean; 42 hook cases (41 + the CX-14 quotation case); 10 audit script cases (6 repo-mode branches + 4 client/hook rc comparison groups).
 
 
 ## [6.11.1] - 2026-10-06
 
 ### Guardrails
 
-- **CX-10 —— stage-gate `pre-push` hook 新增 requirement 4：handoff 清单校验**。采用**锚点 opt-in**：只解析标题匹配 `## …handoff…清单` 的文档，无锚点文档一律不解析（不做自由文本推断——CX-8 教训）。锚点块内每条 `- [ ]` / `- [x]` 行（半/全角冒号、可带反引号目标）承诺一份 inbox 任务单，须满足：① 目标已交付（存在于对应域，含 `processed/`——归档后仍算交付）；② 任务单头部在 `依据` / `Task` / `Refs` 行引用源文档；③ 晚于源文档。角色→域映射覆盖五个 inbox 域（Jarvis→`inbox-code`、Edith→`inbox-test`、Karen→`inbox-release`/`inbox-deploy`、DeployAgent→`inbox-deploy`、OpsAgent→`inbox-operate`；其余含 Friday/Peter 视为格式错误）。**`[x]` 与 `[ ]` 同等校验**——「勾了没单」同样 fail-closed。窗口复用 CX-9 的 `EFFECTIVE_TS`。
-- **CX-14 —— handoff 断言③ 降级为 warning**。源文档交付后被无关再编辑会刷新 mtime，此前会把合规交付误判为 `missing` 而硬拦（R2 中的唯一残留阻塞）。现断言③ 写入独立 `warns` 桶，**通过与拒绝两条路径都打印**，且**不影响 `rc`**（EXIT=0）；断言①② 与 CX-9 逻辑未动。
-- **CX-9（自 v6.11.0 起生效，本版沿用）**：进入批次窗口的裁决/审批文档须在 `inbox-results/` 有 `Refs:` 回执（按文件名匹配，`processed/` 亦扫描），fail-closed。
+- **CX-10 —— stage-gate `pre-push` hook adds requirement 4: handoff checklist validation**. Uses **anchor opt-in**: only documents whose heading matches `## …handoff…checklist` are parsed; documents without the anchor are never parsed (no free-text inference — lesson from CX-8). Each `- [ ]` / `- [x]` line inside the anchor block (half/full-width colon, optional backticked target) promises one inbox task ticket, which must satisfy: ① the target has been delivered (exists in the corresponding domain, including `processed/` — still counts as delivered after archiving); ② the task ticket header references the source document on a `Basis` / `Task` / `Refs` line; ③ it is later than the source document. The role→domain mapping covers five inbox domains (Jarvis→`inbox-code`, Edith→`inbox-test`, Karen→`inbox-release`/`inbox-deploy`, DeployAgent→`inbox-deploy`, OpsAgent→`inbox-operate`; anything else, including Friday/Peter, is treated as a format error). **`[x]` and `[ ]` are validated identically** — "checked but no ticket" is likewise fail-closed. The window reuses CX-9's `EFFECTIVE_TS`.
+- **CX-14 —— handoff assertion ③ downgraded to warning**. Unrelated re-edits after the source document is delivered refresh its mtime, which previously misjudged compliant deliveries as `missing` and hard-blocked them (the only remaining blocker in R2). Assertion ③ now writes into a separate `warns` bucket, **printed on both the pass and reject paths**, and **does not affect `rc`** (EXIT=0); assertions ①② and the CX-9 logic are untouched.
+- **CX-9 (effective since v6.11.0, carried over in this version)**: adjudication/approval documents entering the batch window must have a `Refs:` receipt in `inbox-results/` (matched by filename, `processed/` also scanned), fail-closed.
 
 ### Notes
 
-- **断言③ warning 语义**：`warning: handoff task <task> for "<source>" (task predates source doc)` 是**已知可审计痕迹**，不是拦截项；warning 缺席才是异常。
-- **残余风险（OBS-7，已登记）**：③ 放宽后，「**预造**任务文件、事后在其 `依据:` 行补引用」在**客户端不可检**（hook 只能观测文件存在与 mtime）。已写入 defense-in-depth 已知缺口清单。
-- **`--no-verify` 天花板**：客户端 hook 可被 `git push --no-verify` 静默跳过（git 设计使然，无本地痕迹）；指引见 hook 头部注释所引 `docs/audits/stage-gate-defense-in-depth.md`（服务端 branch protection + tag ruleset 为 backstop）。
+- **Assertion ③ warning semantics**: `warning: handoff task <task> for "<source>" (task predates source doc)` is a **known auditable trace**, not a blocking item; the absence of the warning is the anomaly.
+- **Residual risk (OBS-7, registered)**: after relaxing ③, "**pre-creating** the task file and adding the reference to its `Basis:` line afterwards" is **undetectable on the client side** (the hook can only observe file existence and mtime). Recorded in the defense-in-depth known-gap list.
+- **The `--no-verify` ceiling**: client-side hooks can be silently skipped by `git push --no-verify` (by git's design, leaving no local trace); see `docs/audits/stage-gate-defense-in-depth.md`, referenced in the hook's header comment, for guidance (server-side branch protection + tag ruleset as the backstop).
 
 ### Tests
 
-- hook 单测 **41 passed**；全量 108 files / **1345 passed, 0 failed, 5 skipped**；`tsc --noEmit` clean。
+- hook unit tests **41 passed**; full suite 108 files / **1345 passed, 0 failed, 5 skipped**; `tsc --noEmit` clean.
 
 
 ## [6.11.0] - 2026-10-06
 
 ### Added
 
-- **P4 压缩质量度量（Compaction Quality Metrics）**：`metrics/optimizer-metrics.ts` 新增 `CompactionQualityRecord/Report`、`recordCompactionQuality()` / `getCompactionQuality()`，按 session 记录 `proactiveRate`、`missingCriticalStatePct`、`missingNextActionPct` 三项指标，并汇总 consistency 四态计数与 `violationRate`。明细 store 受 FIFO 50/session + LRU 500 约束（截尾以 `capped` 标记），三指标基于**全量累计计数**、不随明细截尾失真。双语（EN+ZH）关键词表随模块导出。
-- **P2 三段摘要 schema（Three-Section Summary Schema）**：`semantic-compressor.ts` 新增 `summarySchema: "legacy" | "three-section"` 配置（**默认 `legacy`**，逐字节等价 v6.10.4）与 `buildSummarySections()`；三段结构携带状态机，校验打回上限 1 次后降级至 `degraded` 兜底文案。`CompressionResult` 追加可选 `sections/consistency`。
-- **接线**：`engine.compact()` 成功分支埋点（透传 `consistency`、`summarySchema`）；`doctor --usage --json` 与 doctor 表格新增 `Compaction Quality (P4)` 段及关键词表；`index` 导出追加。`ctx_compact` / `ctx_build` / `ctx_inject` 工具签名不变。
+- **P4 Compaction Quality Metrics**: `metrics/optimizer-metrics.ts` adds `CompactionQualityRecord/Report`, `recordCompactionQuality()` / `getCompactionQuality()`, recording three metrics per session — `proactiveRate`, `missingCriticalStatePct`, `missingNextActionPct` — and aggregating the four consistency state counts plus `violationRate`. The detail store is bounded by FIFO 50/session + LRU 500 (truncation flagged via `capped`); the three metrics are based on **full cumulative counts** and are not distorted by detail truncation. A bilingual (EN+ZH) keyword table is exported alongside the module.
+- **P2 Three-Section Summary Schema**: `semantic-compressor.ts` adds a `summarySchema: "legacy" | "three-section"` option (**default `legacy`**, byte-for-byte equivalent to v6.10.4) and `buildSummarySections()`; the three-section structure carries a state machine that falls back to `degraded` boilerplate after at most 1 validation rejection. `CompressionResult` gains optional `sections/consistency`.
+- **Wiring**: instrumentation in the success branch of `engine.compact()` (passing through `consistency`, `summarySchema`); `doctor --usage --json` and the doctor table gain a `Compaction Quality (P4)` section plus the keyword table; additional `index` exports. Tool signatures for `ctx_compact` / `ctx_build` / `ctx_inject` are unchanged.
 
 ### Fixed
 
-- **CX-11（HIGH）质量埋点取样错位**：埋点原取 `result.summary`（「Removed N old messages…」报告行），改为取实际落盘摘要 `result.summaryBlock`——此前关键词型落盘摘要会被误记为 `missingNextActionPct = 100%`。新增真 `compact()` 集成测试 `tests/unit/p4-wiring-integration.test.ts`（4 用例）纳入回归面。
-- **CX-12（MEDIUM）consistency 缺省口径误导**：未启用 three-section 时原按 `pass` 计，改为第四态 **`notMeasured`**（`undefined ≠ pass`）；样本仍入 `sampleCount` 与三指标分母（统计面不缩水），报告/doctor 自文档化呈现。
+- **CX-11 (HIGH) quality instrumentation sampled the wrong field**: instrumentation previously read `result.summary` (the "Removed N old messages…" report line); it now reads the actually persisted summary `result.summaryBlock` — previously, keyword-style persisted summaries were misrecorded as `missingNextActionPct = 100%`. Added a real `compact()` integration test `tests/unit/p4-wiring-integration.test.ts` (4 cases) to the regression surface.
+- **CX-12 (MEDIUM) misleading default consistency accounting**: when three-section was not enabled, samples were counted as `pass`; they now use a fourth state, **`notMeasured`** (`undefined ≠ pass`). Samples still count toward `sampleCount` and the denominators of the three metrics (the statistical surface does not shrink), and reports/doctor present this self-documentedly.
 
 ### Guardrails
 
-- **CX-9 —— stage-gate `pre-push` hook 新增 requirement 3**：进入批次窗口的 adjudication/approval 文档（`inbox-design-review/`、`inbox-plan/` 的 review/approval 件）须在 `inbox-results/` 有 `Refs:` 回执（按文件名匹配，`processed/` 亦扫描），fail-closed。
-- **CX-7 —— hook 解析修正**：`release-approval-gate` 读取改为先展平 json 再取段，兼容 pretty-printed `gates.json`（旧逐行 `grep` 对多行文件永不匹配）；另 `chore: untrack .DS_Store`。
+- **CX-9 — stage-gate `pre-push` hook adds requirement 3**: adjudication/approval documents entering the batch window (review/approval files in `inbox-design-review/`, `inbox-plan/`) must have a `Refs:` receipt in `inbox-results/` (matched by filename; `processed/` is scanned too), fail-closed.
+- **CX-7 — hook parsing fix**: `release-approval-gate` now flattens the json before extracting sections, supporting pretty-printed `gates.json` (the old line-by-line `grep` never matched multi-line files); also `chore: untrack .DS_Store`.
 
-### Performance（如实标注）
+### Performance (honestly labeled)
 
-- P2+P4 新增 CPU 开销实测 **≈3.2%（profile 口径：gate regex 2.5% + sections 框架 0.6%）**。配对法测得残余差额归因 GC/运行时（对照组噪声底 0.79%、轮间波动 -3.4%~+19.7%），非实现缺陷；**本版不做“零开销”表述**。残余主项 = 对 39KB removed 文本的 33 词正则首扫（物理下限 ≈0.025ms/op）。优化方向（扫描文本限量 / 复用 `scoreImportance` 已算文本，需接口配合）登记 **v6.12**；record 通道配对 +2~4% 现象列 v6.12 观察项。
+- Measured added CPU overhead from P2+P4 is **≈3.2% (profile basis: gate regex 2.5% + sections framework 0.6%)**. Paired measurements attribute the residual difference to GC/runtime (control-group noise floor 0.79%, inter-round variation -3.4%~+19.7%), not an implementation defect; **this release makes no "zero overhead" claim**. The main residual item = the first 33-word regex scan over 39KB of removed text (physical lower bound ≈0.025ms/op). Optimization directions (bounding scanned text / reusing text already computed by `scoreImportance`, requiring interface support) are logged for **v6.12**; the +2~4% paired phenomenon on the record channel is listed as a v6.12 observation item.
 
 ### Notes
 
-- **`notMeasured` 第四态**：consistency 的“未测量”与“通过/拒绝/降级”四态互斥——**未测量 ≠ 通过**。
-- **CX-9 hook 天花板**：客户端 hook 可被 `git push --no-verify` 静默跳过（git 设计使然）；服务端 branch protection + tag ruleset 为 defense-in-depth backstop（见 hook 头部注释所引 `docs/audits/stage-gate-defense-in-depth.md`）。
+- **`notMeasured` fourth state**: consistency's "not measured" is mutually exclusive with "pass/reject/degraded" — **not measured ≠ pass**.
+- **CX-9 hook ceiling**: client-side hooks can be silently skipped via `git push --no-verify` (by git's design); server-side branch protection + tag ruleset serve as a defense-in-depth backstop (see `docs/audits/stage-gate-defense-in-depth.md`, referenced in the hook header comment).
 
 ### Tests
 
-- 108 files / **1335 passed, 0 failed, 5 skipped**；`tsc --noEmit` clean；golden `tests/golden/legacy-summary-v6104.txt` byte-equal（开关关 = v6.10.4 逐字节等价，源码级零删除行）。
+- 108 files / **1335 passed, 0 failed, 5 skipped**; `tsc --noEmit` clean; golden `tests/golden/legacy-summary-v6104.txt` byte-equal (flag off = byte-for-byte equivalent to v6.10.4, zero deleted lines at source level).
 
 
 ## [6.9.0] - 2026-09-07
 
 ### Added
 
-- **Compaction Structural Digest（结构保护带，ADR-1/2/3/4）**：压缩时以规则提取（非 LLM、零 LLM 面）从被移除消息中识别三类结构信息——已确认决策/事实（confirmed）、已否决方案（rejected）、API 契约与坑（pitfalls），合并跨轮持久化条目后以一条准 header 消息注入压缩后上下文，保证结构信息跨压缩轮存活（swamp 稀释可审计）。
-  - 双语 pattern 成对（EN+ZH）逐句提取；置信门控 `CONFIDENCE_FLOOR = 0.75`（强信号 0.85+，弱信号仅含因果连词可升 0.75），压制词（maybe/也许 等）与疑问句零捕获；`provenance {msgId, snippet≤200, round}` 行尾 `[src ...]` 可回指源条目。
-  - 容量保护：`DIGEST_MAX_TOKENS = 2048`；截断优先级 rejected > confirmed > pitfalls，类内低置信先裁、旧轮先裁；`cutRank` 纯函数导出供测试锁定。
-  - 序列化文本 `[STRUCTURAL-DIGEST v1]` 三节（已确认/已否决/API 契约与坑），parse 有损重建（confidence 回底、round 归零）保证再序列化幂等且新提取胜旧条目（保守语义）。
-  - 新模块 `src/structural-digest/`（types/constants/patterns/extract/serialize）；引擎 `_executeCompaction` 接线（digest 剔除/合并/写入 + `newTokens` 记账 + 异常回退现版输出）。
-  - 纯增量红线：无结构信息时输出与 v6.8.0 逐字节一致；`ctx_compact` 工具签名不变（`engine.compact` 仅加可选内部参数 `triggerReason`）。
-- **Compaction 事件暴露（ADR-4）**：`OptimizerEvents` 追加 `ctx.compaction.completed` / `ctx.compaction.skipped`（payload schema 锁 §5.1：sessionId/triggerReason/tokensBefore/tokensAfter/removedMessages/keptMessages/durationMs + 可选 digestRounds/digestTokens；skipped 带 reason）；observer 新增 `emitCompactionCompleted/emitCompactionSkipped`，走既有 `IEventBus`（NoOp 降级，发射失败不影响主流程）。发射点：skipped（below-threshold 早退 / compacted=false）、completed（成功 return 前）；triggerReason 由 afterTurn 自触发传 `"auto"`、工具面默认 `force/explicit`；既有 `ctx.compression.triggered` 语义不变。
+- **Compaction Structural Digest (structural guard band, ADR-1/2/3/4)**: during compaction, rule-based extraction (non-LLM, zero LLM surface) identifies three kinds of structural information from removed messages — confirmed decisions/facts (confirmed), rejected proposals (rejected), and API contracts and pitfalls (pitfalls); after merging cross-round persisted entries, they are injected into the post-compaction context as a single quasi-header message, ensuring structural information survives across compaction rounds (swamp dilution is auditable).
+  - Bilingual patterns paired (EN+ZH) for sentence-by-sentence extraction; confidence gating `CONFIDENCE_FLOOR = 0.75` (strong signals 0.85+, weak signals containing only causal connectives may rise to 0.75), hedge words (maybe/perhaps, etc.) and interrogative sentences yield zero captures; `provenance {msgId, snippet≤200, round}` with trailing `[src ...]` can point back to the source entry.
+  - Capacity protection: `DIGEST_MAX_TOKENS = 2048`; truncation priority rejected > confirmed > pitfalls, within a class low-confidence first and older rounds first; `cutRank` exported as a pure function so tests can lock it down.
+  - Serialized text `[STRUCTURAL-DIGEST v1]` with three sections (confirmed/rejected/API contracts and pitfalls); lossy parse-and-rebuild (confidence reset to floor, round reset to zero) guarantees re-serialization idempotence and that newly extracted entries win over old ones (conservative semantics).
+  - New module `src/structural-digest/` (types/constants/patterns/extract/serialize); engine `_executeCompaction` wiring (digest removal/merge/write + `newTokens` accounting + fallback to current-version output on exception).
+  - Pure-increment red line: with no structural information, output is byte-for-byte identical to v6.8.0; the `ctx_compact` tool signature is unchanged (`engine.compact` only adds an optional internal parameter `triggerReason`).
+- **Compaction event exposure (ADR-4)**: `OptimizerEvents` adds `ctx.compaction.completed` / `ctx.compaction.skipped` (payload schema locked in §5.1: sessionId/triggerReason/tokensBefore/tokensAfter/removedMessages/keptMessages/durationMs + optional digestRounds/digestTokens; skipped carries reason); observer adds `emitCompactionCompleted/emitCompactionSkipped`, going through the existing `IEventBus` (NoOp degradation, emission failures do not affect the main flow). Emission points: skipped (below-threshold early return / compacted=false), completed (before the successful return); triggerReason is `"auto"` when self-triggered by afterTurn, defaulting to `force/explicit` on the tool surface; the semantics of the existing `ctx.compression.triggered` are unchanged.
 
 ### Tests
 
-- 94 files / 1195 passed（基线）→ **97 files / 1234 passed / 0 failed**（+39：structural-digest extract 18、serialize 12、压缩集成 9 含跨轮 round 递增与事件 schema 断言）。
+- 94 files / 1195 passed (baseline) → **97 files / 1234 passed / 0 failed** (+39: structural-digest extract 18, serialize 12, compaction integration 9 including cross-round round increment and event schema assertions).
 
 ## [6.8.0] - 2026-08-31
 
@@ -942,7 +942,7 @@ not a cryptographic guarantee against a same-machine actor.
 
 ### Added
 
-- **pi agent adapter** (`pi_plugin/`): tools wrapped as pi `AgentTool` definitions（TypeBox schema），`package.json` exports `./pi`，`tsconfig.pi.json` 隔离类型检查。依赖 `@earendil-works/pi-agent-core >= 0.84.2`（peer），`@sinclair/typebox`（dev）。
+- **pi agent adapter** (`pi_plugin/`): tools wrapped as pi `AgentTool` definitions (TypeBox schema), `package.json` exports `./pi`, `tsconfig.pi.json` isolates type checking. Depends on `@earendil-works/pi-agent-core >= 0.84.2` (peer), `@sinclair/typebox` (dev).
 
 ## v6.6.1 (2026-08-15)
 
@@ -1122,60 +1122,60 @@ not a cryptographic guarantee against a same-machine actor.
 - `engine.ts` integrated with ModelAwareOptimizer
 
 ### Test
-- 1073 tests passed (新增 110 个测试)
+- 1073 tests passed (110 new tests added)
 
 ---
 
 ## v5.11.4 (2026-07-22)
 
 ### Fixed
-- **P1: RecapLoader JSON 解析优先** (`src/session-resume/recap-loader.ts:280-330`)
-  - `parseRecap()` 现在优先使用 `JSON.parse()` 解析 SummaryGenerator 存储的 JSON 格式
-  - 保留正则回退路径兼容旧版文本格式
-  - `formatRecap()` 支持渲染 `pendingTasks` 和 `keyPoints`
+- **P1: RecapLoader prioritizes JSON parsing** (`src/session-resume/recap-loader.ts:280-330`)
+  - `parseRecap()` now prefers `JSON.parse()` to parse the JSON format stored by SummaryGenerator
+  - Keeps the regex fallback path for compatibility with the legacy text format
+  - `formatRecap()` supports rendering `pendingTasks` and `keyPoints`
 
-- **P2: pendingItems 从 SessionState.decisions 提取** (`src/session-resume/checkpoint.ts:248-260`)
-  - `buildSnapshot()` 从 decisions 中提取 user/team actor 且 confidence >= 0.6 的项
-  - 与 `SummaryGenerator` 的 pendingTasks 提取逻辑一致
-  - 修复 `pendingItems: []` 恒为空的问题
+- **P2: pendingItems extracted from SessionState.decisions** (`src/session-resume/checkpoint.ts:248-260`)
+  - `buildSnapshot()` extracts entries from decisions with a user/team actor and confidence >= 0.6
+  - Consistent with `SummaryGenerator`'s pendingTasks extraction logic
+  - Fixes the issue where `pendingItems: []` was always empty
 
 ### Tests
-- 2 个新测试覆盖 v5.11.4 改动
+- 2 new tests covering the v5.11.4 changes
   - `v5.11.4: parseRecap handles JSON from SummaryGenerator`
   - `v5.11.4: buildSnapshot extracts pendingItems from decisions`
 
 ## v5.11.3 (2026-07-22)
 
 ### Fixed
-- **P0: compact 成功后状态同步** (`src/engine.ts:686-745`)
-  - `_executeCompaction()` 返回 `keptMsgs` 和 `summaryBlock`
-  - `compact()` 成功路径主动重建 `_sessionState`、调 `_checkpointManager.checkpoint()`、`manager.store(summaryBlock, "episodic", ["compaction", "post-compact"])`
-  - **根因**：原实现仅重写 sessionFile，内存态和持久化态都反映 pre-compaction 状态，导致溢出后 /new 或重启会注入陈旧上下文
-  - **失败非阻塞**：任何同步步骤抛异常只 warn，不影响 compact 主流程
+- **P0: State synchronization after successful compact** (`src/engine.ts:686-745`)
+  - `_executeCompaction()` returns `keptMsgs` and `summaryBlock`
+  - On the success path, `compact()` proactively rebuilds `_sessionState`, calls `_checkpointManager.checkpoint()`, and `manager.store(summaryBlock, "episodic", ["compaction", "post-compact"])`
+  - **Root cause**: The original implementation only rewrote sessionFile; both in-memory and persisted state still reflected the pre-compaction state, so /new or a restart after overflow would inject stale context
+  - **Non-blocking on failure**: Any exception thrown by a sync step only warns and does not affect the main compact flow
 
-- **P0: `closeSession` 调 `_checkpointManager.closeSession`** (`src/engine.ts:1138-1160`)
-  - 之前只清 LRU 缓存，未标记 claw-mem 中 session 为 `isClosed=true`
-  - 导致 `/new` 后旧 session 仍被 `sessionGetUnclosed` 返回，当作"中断未恢复"再次注入
-  - **签名变更**：`closeSession()` 从同步 `void` 变为 `async Promise<void>`（OpenClaw 不直接调此方法，向后兼容）
+- **P0: `closeSession` calls `_checkpointManager.closeSession`** (`src/engine.ts:1138-1160`)
+  - Previously it only cleared the LRU cache and did not mark the session in claw-mem as `isClosed=true`
+  - This caused the old session to still be returned by `sessionGetUnclosed` after `/new`, and re-injected as "interrupted, not resumed"
+  - **Signature change**: `closeSession()` changed from synchronous `void` to `async Promise<void>` (OpenClaw does not call this method directly, backward compatible)
 
-- **P0: `bootstrap` 调 `_sessionResume.reset()`** (`src/engine.ts:351`)
-  - 防止跨 session 复用同一实例时 `_history`/`_recap` 泄漏到新 session
-  - 在 `_sessionResume.bootstrap()` 之前调用，失败回退到旧行为
+- **P0: `bootstrap` calls `_sessionResume.reset()`** (`src/engine.ts:351`)
+  - Prevents `_history`/`_recap` from leaking into a new session when the same instance is reused across sessions
+  - Called before `_sessionResume.bootstrap()`, falls back to the old behavior on failure
 
-- **P0: `getRecoveryContext` 接受 sessionId 过滤** (`src/session-resume/checkpoint.ts:132-171`)
-  - `getRecoveryContext(currentSessionId?)` 过滤掉当前 session
-  - `bootstrap(sessionId)` 传 sessionId 到 getRecoveryContext
-  - 防止新 session 的 bootstrap 把自己当作"中断未恢复"注入
+- **P0: `getRecoveryContext` accepts sessionId filtering** (`src/session-resume/checkpoint.ts:132-171`)
+  - `getRecoveryContext(currentSessionId?)` filters out the current session
+  - `bootstrap(sessionId)` passes sessionId to getRecoveryContext
+  - Prevents a new session's bootstrap from injecting itself as "interrupted, not resumed"
 
 ### Tests
-- 3 个新测试覆盖 v5.11.3 改动
+- 3 new tests covering the v5.11.3 changes
   - `v5.11.3: bootstrap filters out current sessionId from recovery`
   - `v5.11.3: compact syncs state (tokenWarningEmitted reset + state rebuilt)`
   - `v5.11.3: closeSession is async and returns Promise`
 
-### Remaining Issues (未修，留待 v5.12.0)
-- **P1**: Recap 格式不匹配 - `SummaryGenerator` 产 JSON 但 `RecapLoader.parseRecap` 用正则匹配字面量（`recap-loader.ts:275`）
-- **P2**: `buildSnapshot.pendingItems` 恒为空数组（`checkpoint.ts:248`）
+### Remaining Issues (unfixed, deferred to v5.12.0)
+- **P1**: Recap format mismatch - `SummaryGenerator` produces JSON but `RecapLoader.parseRecap` matches literals with regex (`recap-loader.ts:275`)
+- **P2**: `buildSnapshot.pendingItems` is always an empty array (`checkpoint.ts:248`)
 
 ## v5.11.2 (2026-07-22)
 

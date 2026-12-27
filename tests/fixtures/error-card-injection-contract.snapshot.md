@@ -28,7 +28,7 @@ mem.findCardsForInjection({
   triggerQuery?: string,       // host task context, similarity-matched vs card.errorSignature.trigger
   triggerThreshold?: number,   // default = SIMILARITY_THRESHOLD (same "similar" as ADR-006 V3a)
   category?: RootCauseCategory // exact match; mem owns the enum (source of truth)
-  limit?: number               // default 3 (待校准)
+  limit?: number               // default 3 (to be calibrated)
 }) → ErrorPatternCard[]        // active cards only; sorted similarity ↓ then lastHitAt ↓; no hits = [] (honest empty)
 ```
 
@@ -57,14 +57,14 @@ ranks inactive cards into the injection face.
 | run start | ctx/host | retrieve cards via §1; inject block via §2 |
 | run end | host (or host-delegated ctx) | for **each card actually injected this run**: `mem.recordErrorPatternHit(cardId, { avoided, at })` |
 
-**Verdict semantics (explicit — "再犯" definition):**
+**Verdict semantics (explicit — "recurrence" definition):**
 
 - **hit** (always): the card was injected — `hitCount+1`, `lastHitAt` set.
   This is "the card was recalled", frequency evidence only.
 - **avoided = true**: run completed normally **and** no error event in the run
   matched the card's `errorSignature.symptom` → the card worked (reuse value).
   Avoided hits auto-revive an inactive card (v7.6.0 mechanism).
-- **avoided = false ("再犯")**: an in-run error matched the card's symptom
+- **avoided = false ("recurrence")**: an in-run error matched the card's symptom
   (literal/agreed symptom matching), or the run failed with a cause consistent
   with the card's `rootCauseCategory`/trigger. A run of HIT_WINDOW consecutive
   non-avoided hits demotes the card (mem-existing, never deleted).
@@ -93,45 +93,45 @@ updating (v7.6.0 status quo) — there is no fabricated-data path.
   inserted as a new tier only).
 - claw-rsi: everything (zero touch this iteration).
 
-## 6. v7.8.0 additive extension（双侧卡存储 + 策略组合框架）
+## 6. v7.8.0 additive extension（dual-side card storage + strategy composition framework）
 
 **Authority**: `claw-mem/docs/design/v7.8.0-strategy-cards-design.md`（APPROVED
-2026-09-14）。全部为 **additive**：缺省路径（v7.7.0 调用方）行为逐字不变。
+2026-09-14）. Entirely **additive**: default-path (v7.7.0 caller) behavior unchanged verbatim.
 
-### 6.1 cardType 维度（schema + 查询）
+### 6.1 cardType dimension (schema + query)
 
-- `ErrorPatternCard.cardType?: "error-pattern" | "success-strategy"`——缺省 =
-  `"error-pattern"`（v7.6.0 卡零迁移；旧卡 metadata 不写 `card_type` 键，字节不变）。
-- 成功侧载荷 `successStrategy: { subtype: "procedural" | "strategic" | "tool-usage";
-  applicableWhen: string; steps: string[≥1] }`——cardType = `"success-strategy"`
-  时必填（写入门 **V1'** 双向校验：成功卡缺载荷拒 / 非成功卡带载荷拒）。
-  语义复用：`errorSignature.trigger` = applicableWhen 镜像槽（调用方显式传），
-  `resolution` = 策略一句话摘要。
-- 查询：`findCardsForInjection({ cardType? })`——缺省 `"error-pattern"`
-  （v7.7.0 行为逐字不变）；`queryErrorPatternCards({ cardType? })`——缺省
-  `undefined` = 双侧全出（审计面语义）。
-- V3a 跨 type 查重仍 warn 不拒（错误卡 + 策略卡并存 = 合法且有价值状态）。
+- `ErrorPatternCard.cardType?: "error-pattern" | "success-strategy"`——default =
+  `"error-pattern"` (v7.6.0 zero-migration for cards; legacy card metadata does not write the `card_type` key, bytes unchanged).
+- Success-side payload `successStrategy: { subtype: "procedural" | "strategic" | "tool-usage";
+  applicableWhen: string; steps: string[≥1] }`——required when cardType = `"success-strategy"`
+  (write gate **V1'** bidirectional validation: reject success cards missing the payload / reject non-success cards carrying it).
+  Semantic reuse: `errorSignature.trigger` = mirror slot for applicableWhen (passed explicitly by the caller),
+  `resolution` = one-sentence strategy summary.
+- Query: `findCardsForInjection({ cardType? })`——defaults to `"error-pattern"`
+  (v7.7.0 behavior byte-for-byte unchanged); `queryErrorPatternCards({ cardType? })`——defaults to
+  `undefined` = both sides returned in full (audit-surface semantics).
+- V3a cross-type duplicate detection still warns without rejecting (error card + strategy card coexisting = a legitimate and valuable state).
 
-### 6.2 注入格式（✅ 行 + 双侧头）
+### 6.2 Injection format (✅ line + dual-side header)
 
 ```
-[Experience Cards]                       ← 含策略卡时的块头；纯错误卡仍 [Error Pattern Cards]（逐字不变）
+[Experience Cards]                       ← block header when strategy cards are included; pure error cards still [Error Pattern Cards] (byte-for-byte unchanged)
 - ⚠️ [<cardId> | root: <category> | from: <source>] <trigger> → <resolution first sentence>
 - ✅ [<cardId> | strategy: <subtype> | from: <source>] <applicableWhen> → <steps[0]>…
 ```
 
-- ✅ 行 sub-type 段与 ⚠️ 行结构平行（cardId 锚 + from 溯源保留，供回写引用）；
-  `steps[0]` 后 `…` 仅当还有更多步骤（单步骤不带省略号）。
-- 块头双态按内容自适应；纯错误卡列表块头与行**逐字不变**（v7.7.0 兼容锁）。
-  截断（whole-card drop / `(+N more suppressed)`）双侧共用。
+- The sub-type segment of the ✅ line is structurally parallel to the ⚠️ line (cardId anchor + from provenance retained, for write-back references);
+  the `…` after `steps[0]` appears only when more steps remain (single-step entries carry no ellipsis).
+- The block header adapts between its two states based on content; for pure error-card lists the block header and lines are **byte-for-byte unchanged** (v7.7.0 compatibility lock).
+  Truncation (whole-card drop / `(+N more suppressed)`) is shared by both sides.
 
-### 6.3 回写扩展（lifecycle，§3 扩展字段）
+### 6.3 Write-back extension (lifecycle, §3 extension fields)
 
 `CardEffectiveness.lifecycle?: { stableRuns?: number; backwardRetention?: number;
-pathAttribution?: string }`——宿主回写（时机同 §3），本版**只建字段 + 持久化 +
-报告透出，不造数**（v7.6.0 T3 诚实边界延续）。
+pathAttribution?: string }`——host write-back (timing same as §3); this version **only creates the fields + persists +
+surfaces them in reports, without fabricating data** (continuation of the v7.6.0 T3 honesty boundary).
 
-### 6.4 T2 占位
+### 6.4 T2 placeholder
 
-`findCardsForInjection({ statusKey? })`——收下不加权（排序不变；加权待 ctx
-消费实测数据后启用，design §3）。
+`findCardsForInjection({ statusKey? })`——accepted but not weighted (ordering unchanged; weighting enabled once ctx
+consumption has real measured data, design §3).
