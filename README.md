@@ -183,20 +183,20 @@ These characteristics make claw-ctx ideal for OpenClaw ecosystem users, token-co
 | v6.17.4 | 2026-12-05 | Context budget enforcement when session files are absent. | |
 | v6.17.2 | 2026-12-02 | False "configured contextWindow differs from model profile" warning on every restart. | |
 | v6.17.1 | 2026-11-30 | reload.turnHandover (#28) | |
-| v6.17.0 | 2026-11-29 | M1 请求级压力估算 | |
-| v6.16.1 | 2026-11-23 | postinstall 污染消费者仓库 hooksPath（P0） | |
-| v6.16.0 | 2026-11-23 | 成本/缓存注解账本 + `claw-ctx cost` 查询 CLI（Exo C1） | |
-| v6.15.1 | 2026-11-05 | reset-handoff 静默不可观测 | |
-| v6.15.0 | 2026-11-04 | claim-evidence ledger v2（Structural Digest v2） | |
-| v6.14.0 | 2026-11-03 | reset-boundary continuity handoff（新能力） | |
-| v6.13.3 | 2026-10-10 | dependabot #64（HIGH）——`@modelcontextprotocol/sdk` 版本 floor | |
-| v6.13.2 | 2026-10-10 | `mtime_of` GNU 可移植化（`.githooks/pre-push` + `tools/audit-stage-gate.sh`） | |
-| v6.13.1 | 2026-10-09 | 批准件 canonical 目录收窄（`inbox/inbox-release/` 单目录） | |
-| v6.13.0 | 2026-10-09 | P1 —— 阶段进度触发（`StageProgressTrigger`） | |
-| v6.12.0 | 2026-10-07 | CX-18 —— §6.5 性能夹具入库 + CI `perf` 通道（手动） | |
-| v6.11.2 | 2026-10-07 | CX-16 —— stage-gate 审计脚本双 mode + CI `release` job（服务端化） | |
-| v6.11.1 | 2026-10-06 | CX-10 —— stage-gate `pre-push` hook 新增 requirement 4：handoff 清单校验 | |
-| v6.11.0 | 2026-10-06 | P4 压缩质量度量（Compaction Quality Metrics） | |
+| v6.17.0 | 2026-11-29 | M1 request-level pressure estimation | |
+| v6.16.1 | 2026-11-23 | postinstall pollutes consumer repo hooksPath (P0) | |
+| v6.16.0 | 2026-11-23 | Cost/cache annotation ledger + `claw-ctx cost` query CLI (Exo C1) | |
+| v6.15.1 | 2026-11-05 | reset-handoff silent and unobservable | |
+| v6.15.0 | 2026-11-04 | claim-evidence ledger v2 (Structural Digest v2) | |
+| v6.14.0 | 2026-11-03 | reset-boundary continuity handoff (new capability) | |
+| v6.13.3 | 2026-10-10 | dependabot #64 (HIGH)——`@modelcontextprotocol/sdk` version floor | |
+| v6.13.2 | 2026-10-10 | `mtime_of` GNU portability (`.githooks/pre-push` + `tools/audit-stage-gate.sh`) | |
+| v6.13.1 | 2026-10-09 | Approval canonical directory narrowed (`inbox/inbox-release/` single directory) | |
+| v6.13.0 | 2026-10-09 | P1 —— stage progress trigger (`StageProgressTrigger`) | |
+| v6.12.0 | 2026-10-07 | CX-18 —— §6.5 performance fixtures committed + CI `perf` channel (manual) | |
+| v6.11.2 | 2026-10-07 | CX-16 —— stage-gate audit script dual mode + CI `release` job (server-side) | |
+| v6.11.1 | 2026-10-06 | CX-10 —— stage-gate `pre-push` hook adds requirement 4: handoff manifest validation | |
+| v6.11.0 | 2026-10-06 | P4 Compaction Quality Metrics | |
 | **v6.9.0** | 2026-09-07 | Compaction Structural Digest (rule-extracted protected zone) | |
 | v6.8.0 | 2026-08-31 | Role-Aware Injection (five-role priority assembly) | |
 | v6.7.3 | 2026-08-30 | Registry tarball fix (root plugin manifest) | |
