@@ -7,7 +7,7 @@
 *Intelligent Context Assembly for OpenClaw*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-6.17.1-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.17.1)
+[![Version](https://img.shields.io/badge/Version-6.24.1-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.24.1)
 [![CI](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml/badge.svg)](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/opensourceclaw/claw-ctx/branch/main/graph/badge.svg)](https://codecov.io/gh/opensourceclaw/claw-ctx)
 
@@ -166,7 +166,38 @@ These characteristics make claw-ctx ideal for OpenClaw ecosystem users, token-co
 
 | Version     | Date    | Theme                             | Status       |
 | ----------- | ------- | --------------------------------- | ------------ |
-| **v6.9.0** | 2026-09-07 | Compaction Structural Digest (rule-extracted protected zone) | Current |
+| v6.24.1 | 2026-12-23 | `src/internal-record.ts` dead disjunct removed | Current |
+| v6.24.0 | 2026-12-23 | Relevant-information internal-record filter | |
+| v6.23.1 | 2026-12-15 | CI/release governance only — no plugin behavior change. | |
+| v6.23.0 | 2026-12-14 | Three recovery-injection quota keys | |
+| v6.22.0 | 2026-12-13 | `memoryExcludeSessionPrefixes` config key | |
+| v6.21.1 | 2026-12-13 | Generic recall drops `raw-evidence` by default | |
+| v6.21.0 | 2026-12-12 | Generic memory recall no longer prints serialized session summaries. | |
+| v6.20.3 | 2026-12-12 | The session recap is once per session, not once per bootstrap | |
+| v6.20.2 | 2026-12-12 | The session recap is injected once per session, not on every turn | |
+| v6.20.1 | 2026-12-10 | Delegated compaction announces itself on the success path | |
+| v6.20.0 | 2026-12-10 | Failure modes are reported, not disguised | |
+| v6.19.2 | 2026-12-08 | Host preflight compaction is now actually answered in a sqlite-only session | |
+| v6.19.0 | 2026-12-08 | Session resume injects one recap line by default | |
+| v6.18.0 | 2026-12-07 | Keep-set floor (empty compaction) | |
+| v6.17.4 | 2026-12-05 | Context budget enforcement when session files are absent. | |
+| v6.17.2 | 2026-12-02 | False "configured contextWindow differs from model profile" warning on every restart. | |
+| v6.17.1 | 2026-11-30 | reload.turnHandover (#28) | |
+| v6.17.0 | 2026-11-29 | M1 请求级压力估算 | |
+| v6.16.1 | 2026-11-23 | postinstall 污染消费者仓库 hooksPath（P0） | |
+| v6.16.0 | 2026-11-23 | 成本/缓存注解账本 + `claw-ctx cost` 查询 CLI（Exo C1） | |
+| v6.15.1 | 2026-11-05 | reset-handoff 静默不可观测 | |
+| v6.15.0 | 2026-11-04 | claim-evidence ledger v2（Structural Digest v2） | |
+| v6.14.0 | 2026-11-03 | reset-boundary continuity handoff（新能力） | |
+| v6.13.3 | 2026-10-10 | dependabot #64（HIGH）——`@modelcontextprotocol/sdk` 版本 floor | |
+| v6.13.2 | 2026-10-10 | `mtime_of` GNU 可移植化（`.githooks/pre-push` + `tools/audit-stage-gate.sh`） | |
+| v6.13.1 | 2026-10-09 | 批准件 canonical 目录收窄（`inbox/inbox-release/` 单目录） | |
+| v6.13.0 | 2026-10-09 | P1 —— 阶段进度触发（`StageProgressTrigger`） | |
+| v6.12.0 | 2026-10-07 | CX-18 —— §6.5 性能夹具入库 + CI `perf` 通道（手动） | |
+| v6.11.2 | 2026-10-07 | CX-16 —— stage-gate 审计脚本双 mode + CI `release` job（服务端化） | |
+| v6.11.1 | 2026-10-06 | CX-10 —— stage-gate `pre-push` hook 新增 requirement 4：handoff 清单校验 | |
+| v6.11.0 | 2026-10-06 | P4 压缩质量度量（Compaction Quality Metrics） | |
+| **v6.9.0** | 2026-09-07 | Compaction Structural Digest (rule-extracted protected zone) | |
 | v6.8.0 | 2026-08-31 | Role-Aware Injection (five-role priority assembly) | |
 | v6.7.3 | 2026-08-30 | Registry tarball fix (root plugin manifest) | |
 | v6.7.2 | 2026-08-29 | Version fact source sync (corrective) | |
