@@ -185,10 +185,10 @@ describe("cost legibility ledger", () => {
     expect(renderCostReportMarkdown(a)).toContain("Average cache share: 40.0%");
   });
 
-  const distCliPath = path.resolve(import.meta.dirname, "../dist/cli.js");
+  const distCliPath = path.resolve(import.meta.dirname, "../dist/src/cli.js");
   const hasDistCli = fs.existsSync(distCliPath);
 
-  it.skipIf(!hasDistCli)("runs when invoked through a symlinked bin (F10; needs dist/cli.js — run npm run build first)", () => {
+  it.skipIf(!hasDistCli)("runs when invoked through a symlinked bin (F10; needs dist/src/cli.js — run npm run build first)", () => {
     const link = path.join(dir, "claw-ctx-bin");
     fs.symlinkSync(distCliPath, link);
     const r = spawnSync(process.execPath, [link, "--help"], { encoding: "utf-8" });

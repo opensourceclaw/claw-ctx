@@ -14,8 +14,8 @@
  * Not picked up by vitest (no .test. suffix); CI perf job runs it manually
  * via workflow_dispatch only.
  */
-import { SemanticCompressor } from "../../dist/semantic-compressor.js";
-import { OptimizerMetricsCollector } from "../../dist/metrics/optimizer-metrics.js";
+import { SemanticCompressor } from "../../dist/src/semantic-compressor.js";
+import { OptimizerMetricsCollector } from "../../dist/src/metrics/optimizer-metrics.js";
 
 const args = process.argv.slice(2);
 const ROUNDS = (() => {
