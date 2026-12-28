@@ -53,6 +53,8 @@ describe("ctx_compact registration — v6.25.0 WI-1", () => {
       "subtask_complete", "strategy_switch", "error_recovery", "context_pressure", "manual",
     ]);
     expect(props.note.maxLength).toBe(200);
+    // CR-2 / AR-3: wording states the brief dependency of note.
+    expect(props.note.description).toContain("compactionBrief.enabled");
     expect(api.logger.warn).not.toHaveBeenCalled();
   });
 

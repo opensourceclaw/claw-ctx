@@ -97,6 +97,20 @@ describe("compaction brief — v6.25.0 WI-2", () => {
     expect(out).not.toContain("Environment:");
   });
 
+  it("CR-3: minimal render keeps Task intent and treats the cap as a target", () => {
+    const intent = "Mandatory task intent that must survive any cap";
+    const out = renderCompactionBrief({ removedCount: 1, pinnedIntent: intent, maxTokens: 1 });
+    expect(out).toContain(`Task intent: ${intent}`);
+    expect(out).toContain("[Compaction Brief v1 — 1 earlier messages summarized]");
+    expect(out).toContain("Continue with the current task");
+    expect(out).not.toContain("Done:");
+    // Documented soft-target behaviour: the minimal render may exceed the cap.
+    expect(briefTokenEstimate(out)).toBeGreaterThan(1);
+    // Normal cap still caps all optional sections around the intent.
+    const out2 = renderCompactionBrief({ removedCount: 1, pinnedIntent: intent, done: ["x".repeat(500)], maxTokens: 80 });
+    expect(out2).toContain(`Task intent: ${intent}`);
+  });
+
   it("default cap constant is 1200 and all-max input stays within it", () => {
     const items = Array.from({ length: 20 }, (_, i) => `item ${i} ${"word ".repeat(30)}`);
     const out = renderCompactionBrief({

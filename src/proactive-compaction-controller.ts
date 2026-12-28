@@ -259,12 +259,14 @@ export class ProactiveCompactionController {
     sessionId: string,
     now: number = Date.now(),
   ): { allowed: boolean; reason?: "cap_exhausted" | "cooldown_active" } {
+    // v6.25.1 (CR-11): absent state counts as compactionCount 0, so a
+    // configured cap of 0 (maxCompactionsPerSession === 0) is still honored.
     const state = this.sessionStates.get(sessionId);
-    if (!state) return { allowed: true };
-    if (state.compactionCount >= this.config.maxCompactionsPerSession) {
+    const count = state?.compactionCount ?? 0;
+    if (count >= this.config.maxCompactionsPerSession) {
       return { allowed: false, reason: "cap_exhausted" };
     }
-    if (state.lastCompactionTime !== null && now - state.lastCompactionTime < this.config.cooldownMs) {
+    if (state && state.lastCompactionTime !== null && now - state.lastCompactionTime < this.config.cooldownMs) {
       return { allowed: false, reason: "cooldown_active" };
     }
     return { allowed: true };

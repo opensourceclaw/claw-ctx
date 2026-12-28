@@ -309,7 +309,7 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
               Type.Literal("context_pressure"),
               Type.Literal("manual"),
             ], { description: "Why compaction is requested (default: manual)" })),
-            note: Type.Optional(Type.String({ maxLength: NOTE_MAX_CHARS, description: "Optional note for the next turn (≤200 chars)" })),
+            note: Type.Optional(Type.String({ maxLength: NOTE_MAX_CHARS, description: "Optional note (≤200 chars) recorded in the compaction brief when compactionBrief.enabled is true" })),
           }),
           async execute(_toolCallId: string, params: { sessionId?: string; strategy?: "aggressive" | "balanced" | "conservative"; threshold?: number; force?: boolean; reason?: CompactReason; note?: string }) {
             const resolved = resolveCompactSession(ctx, params);

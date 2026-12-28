@@ -12,6 +12,26 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.25.1] - 2026-12-28
+
+### Fixed
+
+- **CR-4** `summaryPreview` is no longer emitted on the `compact()` success result when all CAT gates are off — the gate-off result object is byte-identical to 6.24.1 again (`catGateOn = contextTool.enabled || compactionBrief.enabled`); gate-on keeps the field.
+- **CR-5/AR-2** pinned-intent cache: a cache miss (incl. LRU eviction) reloads from the sidecar again; the sticky load marker that could mask a persisted intent was removed.
+- **CR-6** a failed pinned-intent sidecar save is retried on a later call (dirty flag).
+- **CR-7** a pending milestone now expires at the end of the turn it was evaluated in (`expireMilestone`), even when the threshold evaluation was skipped.
+- **CR-8** `closeSession` clears the stage-trigger milestone/stage state with the other per-session caches.
+- **CR-9** trajectory append checks the `fs.writeSync` byte count; a short write returns `{ok:false, …}` and restores a record boundary before further appends.
+- **CR-10** pinned-intent sidecar filenames are collision-free (`<safeId>-<hash16>.json`); `a/b` and `a_b` no longer share one file (legacy filename read-only fallback kept).
+- **CR-11** `getAvailability` treats an absent session state as count 0, honouring `maxCompactionsPerSession === 0` (still a pure read).
+- **CR-3** the brief cap is documented as a **target** (minimal render keeps `Task intent`, which is never dropped).
+- **CR-2/AR-3** `ctx_compact`'s `note` description now states that the note is recorded in the compaction brief when `compactionBrief.enabled` is true.
+- **AR-1** sessions matching `memoryExcludeSessionPrefixes` write no pinned-intent sidecar and read nothing from it.
+- **CR-1** unused import `BRIEF_ITEM_MAX_CHARS` removed from `src/engine.ts`.
+- **CR-13** release workflow: the annotated tag's annotation file path now includes the `v` prefix (`release-notes/v<version>.md`) — previously the annotation file was not found (pre-existing; the tag was still created with a one-line message).
+- **CR-14** (deferred: the signed v6.25.0 release notes are not edited; next release notes use "target", matching CR-3).
+- Note: the `[6.25.0]` CHANGELOG block and its 5 notes are unchanged.
+
 ## [6.25.0] - 2026-12-28
 
 ### Added

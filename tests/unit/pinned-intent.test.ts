@@ -86,17 +86,27 @@ describe("pinned intent helpers — v6.25.0 WI-3", () => {
   });
 });
 
-describe("pinned intent store — V2-4 collision guard", () => {
-  it("does not load a sidecar whose stored sessionId differs (a/b vs a_b)", () => {
+describe("pinned intent store — V2-4 guard + CR-10 collision-free filenames", () => {
+  it("encodes a/b and a_b to distinct files and loads both intents", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "claw-ctx-pinstore-"));
     try {
       expect(savePinnedIntent(ws, "a/b", "intent-a-slash-b")).toBe(true);
       expect(savePinnedIntent(ws, "a_b", "intent-a-underscore-b")).toBe(true);
-      expect(pinnedIntentPath(ws, "a/b")).toBe(pinnedIntentPath(ws, "a_b"));
-      expect(loadPinnedIntent(ws, "a/b")).toBeUndefined();
+      expect(pinnedIntentPath(ws, "a/b")).not.toBe(pinnedIntentPath(ws, "a_b"));
+      expect(loadPinnedIntent(ws, "a/b")).toBe("intent-a-slash-b");
       expect(loadPinnedIntent(ws, "a_b")).toBe("intent-a-underscore-b");
       // Traversal-safe: slashes never escape the .claw-ctx/pinned-intent directory.
       expect(pinnedIntentPath(ws, "../../etc/passwd")).toContain(path.join(ws, ".claw-ctx", "pinned-intent"));
+    } finally { fs.rmSync(ws, { recursive: true, force: true }); }
+  });
+
+  it("V2-4 guard: refuses a sidecar whose stored sessionId differs from the requested one", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "claw-ctx-pinstore-"));
+    try {
+      const file = pinnedIntentPath(ws, "s-guard");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ sessionId: "someone-else", pinnedIntent: "poison" }), "utf-8");
+      expect(loadPinnedIntent(ws, "s-guard")).toBeUndefined();
     } finally { fs.rmSync(ws, { recursive: true, force: true }); }
   });
 });
@@ -159,9 +169,67 @@ describe("engine pinned intent — gate, survival, closeSession", () => {
     expect((engine as any)._pinnedIntents.has("s-close")).toBe(false);
     expect((engine as any)._knownSessionFiles.size).toBe(0);
     expect((engine as any)._pinnedIntents.size).toBe(0);
+    // v6.25.1 (CR-8): closeSession clears the stage-trigger milestone state.
+    engine.noteMilestone("s-close", "subtask_complete");
+    expect((engine as any)._stageTrigger.peekMilestone("s-close")).toBe("subtask_complete");
+    await engine.closeSession("s-close");
+    expect((engine as any)._stageTrigger.peekMilestone("s-close")).toBeUndefined();
     // Sidecar survives closeSession (restart survival).
     expect(loadPinnedIntent(ws, "s-close")).toBe("Closing session eviction test intent.");
     expect(engine.getPinnedIntent("s-close")).toBe("Closing session eviction test intent.");
+  });
+
+  it("CR-5 / AR-2: LRU eviction reloads the persisted intent from the sidecar", async () => {
+    const ws = fs.mkdtempSync(path.join(tmpDir, "evict-"));
+    const engine = createClawContextEngine({ workspaceDir: ws, contextTool: { enabled: true } }, mockLogger());
+    const intent = "Original pinned intent for eviction reload";
+    await engine.assemble({ sessionId: "s-orig", messages: [{ role: "user", content: intent }], tokenBudget: 1000 });
+    expect(engine.getPinnedIntent("s-orig")).toBe(intent);
+    // Fill the 256-entry LRU with other sessions to evict s-orig.
+    for (let i = 0; i < 256; i++) {
+      await engine.ingest({
+        sessionId: `s-fill-${i}`,
+        message: { role: "user", content: `Filler message for session ${i} long enough to ingest.` },
+      });
+    }
+    expect((engine as any)._pinnedIntents.has("s-orig")).toBe(false);
+    expect(engine.getPinnedIntent("s-orig")).toBe(intent);
+    expect((engine as any)._pinnedIntents.has("s-orig")).toBe(true);
+  });
+
+  it("CR-6: a failed save is retried on a later call (dirty flag)", async () => {
+    const ws = fs.mkdtempSync(path.join(tmpDir, "retry-"));
+    // Block the .claw-ctx directory by making it a regular file.
+    fs.writeFileSync(path.join(ws, ".claw-ctx"), "not a directory", "utf-8");
+    const engine = createClawContextEngine(
+      { workspaceDir: ws, contextTool: { enabled: true }, persistCompactionQuality: false },
+      mockLogger(),
+    );
+    const intent = "Retry persistence after failure";
+    await engine.assemble({ sessionId: "s-retry", messages: [{ role: "user", content: intent }], tokenBudget: 1000 });
+    expect(engine.getPinnedIntent("s-retry")).toBe(intent);
+    expect(loadPinnedIntent(ws, "s-retry")).toBeUndefined();
+    expect((engine as any)._pinnedIntentDirty.has("s-retry")).toBe(true);
+    fs.unlinkSync(path.join(ws, ".claw-ctx"));
+    // Later call retries persistence from the cached value.
+    await engine.assemble({ sessionId: "s-retry", messages: [{ role: "user", content: "another message" }], tokenBudget: 1000 });
+    expect((engine as any)._pinnedIntentDirty.has("s-retry")).toBe(false);
+    expect(loadPinnedIntent(ws, "s-retry")).toBe(intent);
+  });
+
+  it("AR-1: excluded session prefixes write no pinned-intent sidecar and read nothing", async () => {
+    const ws = fs.mkdtempSync(path.join(tmpDir, "excluded-"));
+    const engine = createClawContextEngine(
+      { workspaceDir: ws, contextTool: { enabled: true }, persistCompactionQuality: false },
+      mockLogger(),
+    );
+    await engine.assemble({
+      sessionId: "internal-session-quarantined",
+      messages: [{ role: "user", content: "This excluded session must not persist an intent." }],
+      tokenBudget: 1000,
+    });
+    expect(engine.getPinnedIntent("internal-session-quarantined")).toBeUndefined();
+    expect(fs.existsSync(path.join(ws, ".claw-ctx", "pinned-intent"))).toBe(false);
   });
 
   it("intent survives 3 consecutive compactions and appears in every brief", async () => {

@@ -89,6 +89,26 @@ describe("v6.25.0 gate-off byte equivalence", () => {
     expect(fs.existsSync(path.join(ws, ".claw-ctx", "pinned-intent"))).toBe(false);
   });
 
+  it("CR-4: gate-off compact success result has no summaryPreview; gate-on retains it", async () => {
+    const ws = fs.mkdtempSync(path.join(tmpDir, "cr4-"));
+    const file = sessionFile(ws);
+    const engine = createClawContextEngine({ workspaceDir: ws, persistCompactionQuality: false }, mockLogger());
+    const r = await engine.compact({ sessionId: "s-cr4-off", sessionFile: file, tokenBudget: 4000, force: false });
+    expect(r.compacted).toBe(true);
+    expect(Object.keys(r.result ?? {}).sort()).toEqual(["details", "summary", "tokensAfter", "tokensBefore"]);
+    expect("summaryPreview" in (r.result ?? {})).toBe(false);
+
+    const ws2 = fs.mkdtempSync(path.join(tmpDir, "cr4-on-"));
+    const file2 = sessionFile(ws2);
+    const engine2 = createClawContextEngine(
+      { workspaceDir: ws2, persistCompactionQuality: false, contextTool: { enabled: true } },
+      mockLogger(),
+    );
+    const r2 = await engine2.compact({ sessionId: "s-cr4-on", sessionFile: file2, tokenBudget: 4000, force: false });
+    expect(r2.compacted).toBe(true);
+    expect(typeof r2.result?.summaryPreview).toBe("string");
+  });
+
   it("V2-1: compact() locator fallback gated — gate off never looks up the map (6.24.1 envelopes)", async () => {
     const ws = fs.mkdtempSync(path.join(tmpDir, "v21-"));
     const file = sessionFile(ws);
