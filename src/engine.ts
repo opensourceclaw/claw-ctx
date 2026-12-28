@@ -112,7 +112,6 @@ import { SemanticCompressor, type CompressionResult, SUMMARY_RESERVE_RATIO, UNRE
 import {
   renderCompactionBrief,
   BRIEF_MAX_TOKENS,
-  BRIEF_ITEM_MAX_CHARS,
   SUMMARY_PREVIEW_MAX_CHARS,
   type BriefInput,
   type CompactReason,
@@ -637,9 +636,10 @@ export class ClawContextEngine {
   private readonly _trajectoryEnabled: boolean;
   // v6.25.0 (WI-1): last-seen sessionFile per session (bounded LRU; evicted on closeSession)
   private _knownSessionFiles = new LRUCache<string, string>({ maxSize: 256 });
-  // v6.25.0 (WI-3): pinned task-intent in-memory cache + one-time sidecar load guard
+  // v6.25.0 (WI-3): pinned task-intent in-memory cache (bounded LRU)
   private _pinnedIntents = new LRUCache<string, string>({ maxSize: 256 });
-  private _pinnedIntentLoaded = new Set<string>();
+  // v6.25.1 (CR-6): sessions whose sidecar persistence failed and should retry
+  private _pinnedIntentDirty = new Set<string>();
   // v4.3.0: tiktoken | v4.4.0: drift | v4.5.0: smart budget | v4.7.0: state extractor | v4.9.0: dependency tracker
 
   constructor(config: ClawCtxConfig, logger: ClawCtxLogger, manager?: MemoryManager) {
@@ -1901,6 +1901,10 @@ export class ClawContextEngine {
           this.logger.warn(`[claw-ctx] trajectory append failed (non-blocking): ${e?.message ?? e}`);
         }
       }
+      // v6.25.1 (CR-4): summaryPreview is a CAT-gated additive field. With all
+      // CAT gates off the compact() success result object is byte-identical to
+      // 6.24.1 again (no extra key).
+      const catGateOn = this._contextToolEnabled || this._compactionBriefEnabled;
       return {
         ok: true,
         compacted: true,
@@ -1909,7 +1913,9 @@ export class ClawContextEngine {
           tokensBefore: result.tokensBefore,
           tokensAfter: result.tokensAfter,
           details: result.details,
-          summaryPreview: (result.summaryBlock ?? "").slice(0, SUMMARY_PREVIEW_MAX_CHARS),
+          ...(catGateOn
+            ? { summaryPreview: (result.summaryBlock ?? "").slice(0, SUMMARY_PREVIEW_MAX_CHARS) }
+            : {}),
         },
       };
     } catch (e: any) {
@@ -3120,26 +3126,40 @@ export class ClawContextEngine {
     }
   }
 
+  /** v6.25.1 (CR-6): persist and remember failures for retry on a later call. */
+  private _persistPinnedIntent(sessionId: string, value: string): void {
+    if (savePinnedIntent(this._workspaceDir(), sessionId, value)) {
+      this._pinnedIntentDirty.delete(sessionId);
+    } else {
+      this._pinnedIntentDirty.add(sessionId);
+    }
+  }
+
   private _ensurePinnedIntent(
     sessionId: string,
     messages: Array<{ role?: string; content?: unknown }>,
   ): void {
     if (!this._contextToolEnabled) return;
+    // v6.25.1 (AR-1): quarantined sessions write nothing — no sidecar capture
+    // or persistence for memoryExcludeSessionPrefixes matches.
+    if (this.isExcludedSession(sessionId)) return;
+    // v6.25.1 (CR-5): a cache miss reloads from the sidecar (covers LRU
+    // eviction; no sticky "loaded" marker can mask a persisted intent).
     let existing = this._pinnedIntents.get(sessionId);
-    if (!existing && !this._pinnedIntentLoaded.has(sessionId)) {
-      this._pinnedIntentLoaded.add(sessionId);
+    if (!existing) {
       existing = loadPinnedIntent(this._workspaceDir(), sessionId);
       if (existing) this._pinnedIntents.set(sessionId, existing);
     }
     if (existing) {
       this._attachPinnedIntent(sessionId, existing);
+      if (this._pinnedIntentDirty.has(sessionId)) this._persistPinnedIntent(sessionId, existing);
       return;
     }
     const candidate = pickPinnedIntent(messages);
     if (!candidate) return;
     this._pinnedIntents.set(sessionId, candidate);
     this._attachPinnedIntent(sessionId, candidate);
-    savePinnedIntent(this._workspaceDir(), sessionId, candidate);
+    this._persistPinnedIntent(sessionId, candidate);
   }
 
   /**
@@ -3156,13 +3176,18 @@ export class ClawContextEngine {
     if (!this._contextToolEnabled) return undefined;
     const sid = sessionId ?? this.sid;
     if (!sid) return undefined;
+    // v6.25.1 (AR-1): quarantined sessions are not read from the sidecar.
+    if (this.isExcludedSession(sid)) return undefined;
     let value = this._pinnedIntents.get(sid);
-    if (!value && !this._pinnedIntentLoaded.has(sid)) {
-      this._pinnedIntentLoaded.add(sid);
+    if (!value) {
+      // v6.25.1 (CR-5): reload after LRU eviction.
       value = loadPinnedIntent(this._workspaceDir(), sid);
       if (value) this._pinnedIntents.set(sid, value);
     }
-    if (value) this._attachPinnedIntent(sid, value);
+    if (value) {
+      this._attachPinnedIntent(sid, value);
+      if (this._pinnedIntentDirty.has(sid)) this._persistPinnedIntent(sid, value);
+    }
     return value;
   }
 
@@ -3604,6 +3629,10 @@ export class ClawContextEngine {
     } catch (e: any) {
       this.logger.warn(`[claw-ctx] continuation-guard inspect failed: ${e?.message ?? e}`);
     }
+    // v6.25.1 (CR-7): expire a pending milestone at the end of the turn it was
+    // evaluated in (same-turn expiry like pendingTransition), even when the
+    // threshold evaluation above was skipped by the trigger guard.
+    this._stageTrigger.expireMilestone(p.sessionId);
   }
 
   async prepareSubagentSpawn(p: { parentSessionKey: string; childSessionKey: string; contextMode?: "isolated" | "fork"; parentSessionId?: string; parentSessionFile?: string; childSessionId?: string; childSessionFile?: string; ttlMs?: number }): Promise<{ rollback: () => void } | undefined> {
@@ -3759,7 +3788,9 @@ export class ClawContextEngine {
     // sidecar file stays on disk — restart survival reads it on next bootstrap.
     this._knownSessionFiles.delete(sessionId);
     this._pinnedIntents.delete(sessionId);
-    this._pinnedIntentLoaded.delete(sessionId);
+    this._pinnedIntentDirty.delete(sessionId);
+    // v6.25.1 (CR-8): clear the stage-trigger milestone/stage state too.
+    this._stageTrigger.resetSession(sessionId);
     this.logger.debug?.(`[claw-ctx] session ${sessionId} cache released`);
 
     // v5.11.3: Close checkpoint so this session is not returned by sessionGetUnclosed

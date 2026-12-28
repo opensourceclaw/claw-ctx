@@ -74,6 +74,15 @@ describe("release.yml structural guards", () => {
     expect(run).toContain("FATAL: npm publish verification failed");
   });
 
+  it("CR-13: annotated tag reads release-notes/v<version>.md (v prefix included)", () => {
+    const doc = parse(src) as Doc & { true?: Record<string, unknown> };
+    const steps = doc.jobs?.["release-tag"]?.steps ?? [];
+    const tagStep = steps.find((s) => (s.run ?? "").includes("git tag -a"));
+    expect(tagStep).toBeDefined();
+    const run = tagStep?.run ?? "";
+    expect(run).toContain("release-notes/v${{ steps.v.outputs.version }}.md");
+  });
+
   it("reverse: deleting 'needs: guard' breaks the checker (proves the edge is asserted)", () => {
     const errs = workflowViolations(src.replace(/^ {4}needs: guard$/m, "    # gone"));
     expect(errs.some((e) => e.startsWith("release-tag.needs != guard"))).toBe(true);

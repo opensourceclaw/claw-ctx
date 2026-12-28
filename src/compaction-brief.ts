@@ -39,7 +39,13 @@ export interface BriefInput {
 }
 
 export const BRIEF_VERSION = 1;
-/** Initial estimate — 待校准 (calibrate after backfill). */
+/**
+ * Initial token target — calibrate after backfill (待校准).
+ * v6.25.1 (CR-3): this is a soft target. Optional sections are dropped
+ * deterministically to meet it; the minimal render (header + mandatory
+ * `Task intent` + closing line) intentionally keeps `Task intent` even when
+ * that alone exceeds a very small `maxTokens` — `Task intent` is never dropped.
+ */
 export const BRIEF_MAX_TOKENS = 1200;
 /** Per list item cap (after whitespace normalization). */
 export const BRIEF_ITEM_MAX_CHARS = 200;
@@ -198,7 +204,8 @@ export function renderCompactionBrief(input: BriefInput): string {
   }
 
   // Minimal rendering when even the dropped-down brief exceeds a tiny cap:
-  // header + Task intent (never dropped) + closing line.
+  // header + Task intent (never dropped) + closing line. The cap is a target,
+  // not a hard limit, for this mandatory-intent case (v6.25.1 CR-3).
   if (briefTokenEstimate(rendered) > cap) {
     const minimal: string[] = [
       `[Compaction Brief v${BRIEF_VERSION} — ${state.removedCount} earlier messages summarized]`,

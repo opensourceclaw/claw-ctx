@@ -85,8 +85,14 @@ export function appendCompactionRecord(
     }
     const fd = fs.openSync(file, "a");
     try {
-      // One write per JSONL line (V-6).
-      fs.writeSync(fd, line);
+      // One write per JSONL line (V-6). v6.25.1 (CR-9): verify the byte count;
+      // a short write leaves a partial JSONL line, so treat it as failure and
+      // restore a record boundary (newline) before any further append.
+      const written = fs.writeSync(fd, line);
+      if (written < lineBytes) {
+        try { fs.writeSync(fd, "\n"); } catch { /* best effort boundary repair */ }
+        return { ok: false, error: `short write (${written}/${lineBytes} bytes)` };
+      }
     } finally {
       fs.closeSync(fd);
     }

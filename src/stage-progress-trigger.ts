@@ -71,6 +71,17 @@ export class StageProgressTrigger {
   }
 
   /**
+   * v6.25.1 (CR-7): same-turn expiry for a pending milestone when the threshold
+   * evaluation did not run this turn (mirrors pendingTransition's consumption
+   * on every evaluation).
+   */
+  expireMilestone(sessionId: string): void {
+    if (!this.milestoneEnabled) return;
+    const s = this.sessions.get(sessionId);
+    if (s && s.pendingMilestone !== undefined) s.pendingMilestone = undefined;
+  }
+
+  /**
    * Host supplies the task stage (called from assemble). Semantics: ctx never
    * interprets stage meaning, only detects a change between two non-empty
    * values. First observation (no prior value) is NOT a boundary; empty values

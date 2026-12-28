@@ -7,7 +7,7 @@
 *Intelligent Context Assembly for OpenClaw*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-6.25.0-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.25.0)
+[![Version](https://img.shields.io/badge/Version-6.25.1-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.25.1)
 [![CI](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml/badge.svg)](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/opensourceclaw/claw-ctx/branch/main/graph/badge.svg)](https://codecov.io/gh/opensourceclaw/claw-ctx)
 
@@ -167,7 +167,8 @@ These characteristics make claw-ctx ideal for OpenClaw ecosystem users, token-co
 
 | Version     | Date    | Theme                             | Status       |
 | ----------- | ------- | --------------------------------- | ------------ |
-| v6.25.0 | 2026-12-28 | Context as a Tool (opt-in CAT scaffolding) | Current |
+| v6.25.1 | 2026-12-28 | CodeRabbit PR #78 hygiene fixes (PATCH) | Current |
+| v6.25.0 | 2026-12-28 | Context as a Tool (opt-in CAT scaffolding) | |
 | v6.24.1 | 2026-12-23 | `src/internal-record.ts` dead disjunct removed | |
 | v6.24.0 | 2026-12-23 | Relevant-information internal-record filter | |
 | v6.23.1 | 2026-12-15 | CI/release governance only — no plugin behavior change. | |

@@ -49,12 +49,27 @@ describe("StageProgressTrigger milestone — v6.25.0 WI-4", () => {
     t.resetSession("s");
     expect(t.peekMilestone("s")).toBeUndefined();
   });
+
+  it("CR-7: expireMilestone clears pending milestone without a threshold evaluation", () => {
+    const t = new StageProgressTrigger({ enabled: false }, { milestoneEnabled: true });
+    t.noteMilestone("s", "error_recovery");
+    expect(t.peekMilestone("s")).toBe("error_recovery");
+    t.expireMilestone("s");
+    expect(t.peekMilestone("s")).toBeUndefined();
+    expect(t.adjustThreshold("s", 1000, 100000)).toBe(1000);
+  });
 });
 
 describe("ProactiveCompactionController.getAvailability — V-7 pure read", () => {
   it("is a pure read (does not create session state)", () => {
     const c = new ProactiveCompactionController();
     expect(c.getAvailability("never-seen")).toEqual({ allowed: true });
+    expect((c as any).sessionStates.size).toBe(0);
+  });
+
+  it("CR-11: absent session state still honors maxCompactionsPerSession === 0", () => {
+    const c = new ProactiveCompactionController(undefined, { maxCompactionsPerSession: 0 });
+    expect(c.getAvailability("never-seen")).toEqual({ allowed: false, reason: "cap_exhausted" });
     expect((c as any).sessionStates.size).toBe(0);
   });
 
@@ -181,6 +196,18 @@ describe("engine context cue — v6.25.0 WI-4 / C-1 / V-7", () => {
       tokenBudget: 128000,
     });
     expect(r.systemPromptAddition ?? "").not.toContain("[context]");
+  });
+
+  it("CR-7: afterTurn expires a pending milestone even when the threshold evaluation is skipped", async () => {
+    const engine = createClawContextEngine(
+      { workspaceDir: tmpDir, contextTool: { enabled: true } },
+      mockLogger(),
+    );
+    engine.noteMilestone("s-expire", "subtask_complete");
+    expect((engine as any)._stageTrigger.peekMilestone("s-expire")).toBe("subtask_complete");
+    // No tokenBudget/sessionFile/messages → the afterTurn trigger block is skipped.
+    await engine.afterTurn({ sessionId: "s-expire", sessionFile: "", messages: [], prePromptMessageCount: 0 });
+    expect((engine as any)._stageTrigger.peekMilestone("s-expire")).toBeUndefined();
   });
 
   it("recordCompaction is not double-counted on the tool path (p.reason supplied)", async () => {
