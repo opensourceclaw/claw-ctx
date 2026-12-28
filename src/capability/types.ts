@@ -1,4 +1,5 @@
 /** claw-ctx v6.0.0 — Capability Layer Types */
+import type { CompactReason } from "../compaction-brief.js";
 
 export interface BootstrapParams {
   sessionId: string;
@@ -50,6 +51,10 @@ export interface CompactParams {
   targetBudget?: number;
   strategy?: "aggressive" | "balanced" | "conservative";
   force?: boolean;
+  /** v6.25.0 (WI-1): caller-declared reason; omitted on the gate-off path. */
+  reason?: CompactReason;
+  /** v6.25.0 (WI-1): optional note for the brief Agent note section. */
+  note?: string;
 }
 
 export interface CompactResult {
@@ -60,6 +65,8 @@ export interface CompactResult {
   compressedTokens?: number;
   removedMessages?: number;
   duration?: number;
+  /** v6.25.0 (WI-1): preview of the persisted summary block. */
+  summaryPreview?: string;
 }
 
 // v6.4.0: Inject capability

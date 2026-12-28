@@ -85,6 +85,8 @@ export interface SessionState {
   lastUpdated: number;
   /** Message count processed */
   messageCount: number;
+  /** v6.25.0 (WI-3): first substantive user message; present only when captured under contextTool.enabled. */
+  pinnedIntent?: string;
 }
 
 // ── Pattern dictionaries ───────────────────────────────────────────
@@ -111,6 +113,53 @@ const ENTITY_PATTERNS = {
 
 // Person names pattern: "Peter", "Friday", "Jarvis", "EDITH"
 const PERSON_NAMES = /\b(?:Peter|Friday|Jarvis|EDITH|Alice|Bob)\b/g;
+
+// ── v6.25.0 (WI-3): pinned task intent helpers ────────────────────
+
+export const PINNED_INTENT_MAX_CHARS = 800;
+
+/** Extract plain text from a message content (string or content blocks). */
+export function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (typeof block === "string") { parts.push(block); continue; }
+    if (block && typeof block === "object" && typeof (block as { text?: unknown }).text === "string") {
+      parts.push((block as { text: string }).text);
+    }
+  }
+  return parts.join("\n");
+}
+
+/** First user message candidate must not be a system/command-only turn. */
+export function isSubstantiveUserMessage(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2) return false;
+  if (t.startsWith("/") || t.startsWith("!")) return false;
+  if (/^\[system/i.test(t) || /^<system/i.test(t)) return false;
+  if (/^\[?heartbeat\]?$/i.test(t)) return false;
+  return true;
+}
+
+/**
+ * Pick the first substantive user message and normalize it to a single line
+ * (collapse whitespace runs to one ASCII space, trim), then cap at 800 chars
+ * with an ellipsis. CJK is preserved.
+ */
+export function pickPinnedIntent(
+  messages: Array<{ role?: string; content?: unknown }>,
+): string | undefined {
+  for (const msg of messages) {
+    if (!msg || msg.role !== "user") continue;
+    const raw = extractMessageText(msg.content);
+    if (!isSubstantiveUserMessage(raw)) continue;
+    const oneLine = raw.trim().replace(/\s+/g, " ");
+    if (oneLine.length <= PINNED_INTENT_MAX_CHARS) return oneLine;
+    return `${oneLine.slice(0, PINNED_INTENT_MAX_CHARS)}…`;
+  }
+  return undefined;
+}
 
 // ── SessionStateExtractor ──────────────────────────────────────────
 
@@ -277,6 +326,12 @@ export class SessionStateExtractor {
     return actions;
   }
 
+  /** v6.25.0 (WI-2): action descriptions only, in deterministic order. */
+  static extractActionDescriptions(messages: Array<{ role?: string; content: string }>): string[] {
+    const text = messages.map((m) => m.content).join("\n");
+    return SessionStateExtractor.extractActions(text, 0).map((a) => a.description);
+  }
+
   /**
    * Merge previous session state with current extracted state.
    * Entities accumulate, decisions are deduplicated, topics recalculated.
@@ -314,6 +369,7 @@ export class SessionStateExtractor {
       topicMap.set(t.label, Math.max(topicMap.get(t.label) || 0, t.weight));
     }
 
+    const pinnedIntent = previous.pinnedIntent ?? current.pinnedIntent;
     return {
       sessionId: previous.sessionId,
       startedAt: previous.startedAt,
@@ -325,6 +381,7 @@ export class SessionStateExtractor {
       actions: [...previous.actions, ...current.actions],
       lastUpdated: current.lastUpdated,
       messageCount: previous.messageCount + current.messageCount,
+      ...(pinnedIntent !== undefined ? { pinnedIntent } : {}),
     };
   }
 

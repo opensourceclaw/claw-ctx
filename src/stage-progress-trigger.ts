@@ -32,17 +32,42 @@ export const DEFAULT_STAGE_TRIGGER_CONFIG: StageTriggerConfig = {
   minTokens: 50000,
 };
 
+export type MilestoneKind = "subtask_complete" | "strategy_switch" | "error_recovery";
+
 interface SessionTriggerState {
   lastStage?: string;
   pendingTransition: boolean;
+  /** v6.25.0 (WI-4): milestone noted while contextTool.enabled; consumed by adjustThreshold. */
+  pendingMilestone?: MilestoneKind;
 }
 
 export class StageProgressTrigger {
   private config: StageTriggerConfig;
+  private milestoneEnabled: boolean;
   private sessions = new Map<string, SessionTriggerState>();
 
-  constructor(config?: Partial<StageTriggerConfig>) {
+  constructor(config?: Partial<StageTriggerConfig>, opts?: { milestoneEnabled?: boolean }) {
     this.config = { ...DEFAULT_STAGE_TRIGGER_CONFIG, ...(config ?? {}) };
+    this.milestoneEnabled = opts?.milestoneEnabled === true;
+  }
+
+  /**
+   * v6.25.0 (WI-4): note a semantic milestone (CAT insertion point). Recorded
+   * only when milestones are enabled (contextTool.enabled). The pending
+   * milestone gets the same boundaryBonus discount that turn via
+   * adjustThreshold and is consumed on every evaluation, like pendingTransition.
+   */
+  noteMilestone(sessionId: string, kind: MilestoneKind): void {
+    if (!this.milestoneEnabled) return;
+    const s = this.sessions.get(sessionId) ?? { lastStage: undefined, pendingTransition: false };
+    s.pendingMilestone = kind;
+    this.sessions.set(sessionId, s);
+  }
+
+  /** Non-consuming peek used by the assemble() cue. */
+  peekMilestone(sessionId: string): MilestoneKind | undefined {
+    if (!this.milestoneEnabled) return undefined;
+    return this.sessions.get(sessionId)?.pendingMilestone;
   }
 
   /**
@@ -75,9 +100,13 @@ export class StageProgressTrigger {
   adjustThreshold(sessionId: string, baseThreshold: number, tokens: number): number {
     const s = this.sessions.get(sessionId);
     const hadPending = s?.pendingTransition ?? false;
-    if (s) s.pendingTransition = false; // consume immediately (same-turn expiry)
-    if (!this.config.enabled) return baseThreshold;
-    if (!hadPending) return baseThreshold;
+    const hadMilestone = this.milestoneEnabled && s?.pendingMilestone !== undefined;
+    if (s) {
+      s.pendingTransition = false; // consume immediately (same-turn expiry)
+      s.pendingMilestone = undefined;
+    }
+    const stageBoundary = this.config.enabled && hadPending;
+    if (!stageBoundary && !hadMilestone) return baseThreshold;
     if (tokens < this.config.minTokens) return baseThreshold;
     return Math.floor(baseThreshold * (1 - this.config.boundaryBonus));
   }

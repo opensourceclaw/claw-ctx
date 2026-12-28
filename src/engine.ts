@@ -78,7 +78,12 @@ import { TokenBudgetManager, type BudgetResult } from "./token_budget_manager.js
 import { TiktokenCounter, FallbackCounter, createTokenCounter, type TokenCounterResult } from "./token-counter.js";
 import { DriftDetector, type DriftAlert, type DriftReport, type DriftConfig } from "./drift-detector.js";
 import { SmartBudgetAllocator, type TaskType, type BudgetAllocation as SmartBudgetAllocation, type AllocationHistory } from "./smart-budget-allocator.js";
-import { SessionStateExtractor, type SessionState, type Entity } from "./session-state-extractor.js";
+import {
+  SessionStateExtractor,
+  type SessionState,
+  type Entity,
+  pickPinnedIntent,
+} from "./session-state-extractor.js";
 // v6.9.0: Structural digest protected zone (ADR-1/ADR-2/ADR-3)
 import { runStructuralDigest, type DigestSourceMessage } from "./structural-digest/extract.js";
 import { parseDigest, serializeDigest } from "./structural-digest/serialize.js";
@@ -103,7 +108,23 @@ import { StructuredContextHandler } from "./structured_context_handler.js";
 import { MultimodalContextHandler } from "./multimodal_context_handler.js";
 import { AutoCompactController, type AutoCompactConfig } from "./auto-compact.js";
 import { AutoSessionController, type AutoSessionConfig } from "./auto-session.js";
-import { SemanticCompressor, type CompressionResult } from "./semantic-compressor.js";
+import { SemanticCompressor, type CompressionResult, SUMMARY_RESERVE_RATIO, UNRESOLVED_WORDS } from "./semantic-compressor.js";
+import {
+  renderCompactionBrief,
+  BRIEF_MAX_TOKENS,
+  BRIEF_ITEM_MAX_CHARS,
+  SUMMARY_PREVIEW_MAX_CHARS,
+  type BriefInput,
+  type CompactReason,
+} from "./compaction-brief.js";
+import {
+  loadPinnedIntent,
+  savePinnedIntent,
+} from "./pinned-intent-store.js";
+import {
+  appendCompactionRecord,
+  briefHash,
+} from "./obs/compaction-trajectory.js";
 import { LRUCache } from "./lru-cache.js";
 import { SessionResumeManager, type SessionResumeConfig, DEFAULT_SESSION_RESUME_CONFIG } from "./session-resume/mod.js";
 import { CheckpointManager, assertRecoveryWithinBounds, DEFAULT_RECOVERY_LIMITS } from "./session-resume/checkpoint.js";
@@ -161,7 +182,12 @@ import {
 import { ContextPredictor } from "./predictive/context-predictor.js";
 import { PreloadManager } from "./predictive/preload-manager.js";
 // v6.13.0 P1/P3: stage-progress trigger + continuation guard (both default off)
-import { StageProgressTrigger, type StageTriggerConfig } from "./stage-progress-trigger.js";
+import {
+  StageProgressTrigger,
+  type StageTriggerConfig,
+  type MilestoneKind,
+  DEFAULT_STAGE_TRIGGER_CONFIG,
+} from "./stage-progress-trigger.js";
 import { ContinuationGuard, type ContinuationGuardConfig } from "./continuation-guard.js";
 // M1 (task book §3): request-level, host-aligned pressure (see request-budget.ts header
 // for the deliberate coexistence with estimateTokens()).
@@ -214,7 +240,11 @@ interface ClawCtxConfig { workspaceDir?: string; topK?: number; debug?: boolean;
   /** v6.23.0 R-9: per-session recovery block char cap, word-boundary truncated (default 600). */
   recoveryMaxItemChars?: number;
   /** v6.23.0 R-9: total [Session Recovery] injection char cap; overflow drops whole blocks (default 2000). */
-  recoveryMaxTotalChars?: number }
+  recoveryMaxTotalChars?: number;
+  /** v6.25.0 (WI-1/3/4/5): CAT context-tool bundle gate (default off). */
+  contextTool?: { enabled?: boolean; cue?: boolean; trajectoryLog?: boolean };
+  /** v6.25.0 (WI-2): structured compaction brief gate (default off; independent of contextTool). */
+  compactionBrief?: { enabled?: boolean } }
 
 // v6.21.0 — generic memory recall hygiene.
 //
@@ -481,6 +511,16 @@ class SearchCache<T> {
   set(k: string, d: T): void { this.store.set(k, { data: d, ts: Date.now() }); if (this.store.size > 50) { const firstKey = this.store.keys().next().value; if (firstKey !== undefined) this.store.delete(firstKey); } }
 }
 
+interface DigestComputation {
+  digest: ReturnType<typeof runStructuralDigest>;
+  entryLine: string | null;
+  info: { rounds: number; tokens: number } | null;
+  round: number | null;
+}
+
+const CONSTRAINT_EN_RE = /\b(?:do not|don't|must not|never|must)\b/i;
+const CONSTRAINT_CJK_RE = /不要|必须|禁止|不得/;
+
 export class ClawContextEngine {
   readonly info = INFO;
   private manager: MemoryManager;
@@ -590,10 +630,24 @@ export class ClawContextEngine {
   // M1: session prompt tokens per provider request within the current turn — the
   // mid-turn valve re-checks the request budget after every completed provider call.
   private _turnRequestTokens = new Map<string, number[]>();
+  // v6.25.0 CAT scaffolding gates (normalised once in the constructor)
+  private readonly _contextToolEnabled: boolean;
+  private readonly _compactionBriefEnabled: boolean;
+  private readonly _contextCueEnabled: boolean;
+  private readonly _trajectoryEnabled: boolean;
+  // v6.25.0 (WI-1): last-seen sessionFile per session (bounded LRU; evicted on closeSession)
+  private _knownSessionFiles = new LRUCache<string, string>({ maxSize: 256 });
+  // v6.25.0 (WI-3): pinned task-intent in-memory cache + one-time sidecar load guard
+  private _pinnedIntents = new LRUCache<string, string>({ maxSize: 256 });
+  private _pinnedIntentLoaded = new Set<string>();
   // v4.3.0: tiktoken | v4.4.0: drift | v4.5.0: smart budget | v4.7.0: state extractor | v4.9.0: dependency tracker
 
   constructor(config: ClawCtxConfig, logger: ClawCtxLogger, manager?: MemoryManager) {
     this.config = config; this.logger = logger;
+    this._contextToolEnabled = config.contextTool?.enabled === true;
+    this._compactionBriefEnabled = config.compactionBrief?.enabled === true;
+    this._contextCueEnabled = this._contextToolEnabled && config.contextTool?.cue === true;
+    this._trajectoryEnabled = this._contextToolEnabled && config.contextTool?.trajectoryLog === true;
     this.manager = manager ?? getMemoryManager({ workspace: config.workspaceDir || process.cwd(), autoDetect: false });
     this._costLedgerPath = costLedgerPath(config.workspaceDir || process.cwd());
     this._turnCommits = new TurnCommitLedger(config.workspaceDir || process.cwd());
@@ -658,7 +712,7 @@ export class ClawContextEngine {
     // v5.16.0: Model-aware context optimizer
     this._modelOptimizer = modelAwareOptimizer;
     // v6.13.0 P1/P3: stage-progress trigger + continuation guard (config absent ⇒ default off)
-    this._stageTrigger = new StageProgressTrigger(config.stageTrigger);
+    this._stageTrigger = new StageProgressTrigger(config.stageTrigger, { milestoneEnabled: this._contextToolEnabled });
     this._continuationGuard = new ContinuationGuard(config.continuationGuard);
 
     // v6.10.1: startup reserve validation (warn-only, no hard failure).
@@ -730,6 +784,7 @@ export class ClawContextEngine {
 
   async bootstrap(p: { sessionId: string; sessionKey?: string; sessionFile: string; memoryReady?: boolean }): Promise<{ bootstrapped: boolean; importedMessages?: number; reason?: string; memoryOk?: boolean; contextOk?: boolean }> {
     this._session(p.sessionId);
+    if (p.sessionFile) this._knownSessionFiles.set(p.sessionId, p.sessionFile);
     let memoryOk = false;
     let contextOk = true;
     try { this.manager.injectConstitution?.(); } catch { this.logger.warn("[claw-ctx] constitution skip"); }
@@ -815,6 +870,9 @@ export class ClawContextEngine {
       this._sessionState = this._sessionState
         ? SessionStateExtractor.merge(this._sessionState, newState)
         : newState;
+      if (this._contextToolEnabled) {
+        this._ensurePinnedIntent(p.sessionId, [{ role: p.message?.role, content: p.message?.content }]);
+      }
       this.logger.info(`[claw-ctx] ingest: _sessionState set, entities=${this._sessionState.entities?.length ?? 0}`);
 
       // v4.9.0: Feed dependency tracker
@@ -860,6 +918,8 @@ export class ClawContextEngine {
       this._hostContextWindow = p.modelContextWindow;
     }
     this._session(p.sessionId);
+    // v6.25.0 (WI-3): capture the pinned task intent (gate-on only; no-op gate-off).
+    if (this._contextToolEnabled) this._ensurePinnedIntent(p.sessionId, p.messages ?? []);
     // v6.13.0 P1: record host-supplied stage (no-op when the trigger is disabled)
     this._stageTrigger.noteStage(p.sessionId, p.statusSignal?.stage);
 
@@ -1048,6 +1108,17 @@ export class ClawContextEngine {
       const assembled = this._assembleRoleAware(additions);
       let sys = assembled.text;
       sys = this._injectSessionResume(sys);
+      // v6.25.0 (WI-4): context cue on the no-memory path too.
+      const cuedEarlySys = this._maybeAppendContextCue({
+        sessionId: p.sessionId,
+        messages: p.messages,
+        tokenBudget: p.tokenBudget,
+        availableTools: p.availableTools,
+        prompt: p.prompt,
+        runtimeContext: (p as any).runtimeContext,
+        runtimeSettings: (p as any).runtimeSettings,
+      }, sys || undefined);
+      if (cuedEarlySys !== undefined) sys = cuedEarlySys;
       const earlyParts = this._runtimeRequestParts((p as any).runtimeContext);
       const budgeted = this._enforceAssembleBudget({
         sessionId: p.sessionId,
@@ -1305,6 +1376,18 @@ export class ClawContextEngine {
     } else {
       finalSys = stablePrefix ?? dynamicSuffix;
     }
+    // v6.25.0 (WI-4 / C-1): cue measured against the final system prompt (same
+    // caliber as the returned estimatedTokens) and appended once before budget enforcement.
+    const cuedFinalSys = this._maybeAppendContextCue({
+      sessionId: p.sessionId,
+      messages: resultMessages,
+      tokenBudget: p.tokenBudget,
+      availableTools: p.availableTools,
+      prompt: p.prompt,
+      runtimeContext: (p as any).runtimeContext,
+      runtimeSettings: (p as any).runtimeSettings,
+    }, finalSys);
+    if (cuedFinalSys !== undefined) finalSys = cuedFinalSys;
 
     // M1 (task book §3.2-A, §4.2-2): the reported figure is the request-level
     // estimate (messages + system prompt + tool catalog + runtime context), so a
@@ -1354,12 +1437,16 @@ export class ClawContextEngine {
     reason: string;
     estimatedTokens: number;
     targetTokens?: number;
+    callerReason?: CompactReason;
+    note?: string;
   }): void {
     optimizerObserver.emitCompactionSkipped({
       sessionId: p.sessionId,
       triggerReason: p.triggerReason,
       reason: p.reason,
       tokensBefore: p.estimatedTokens,
+      ...(p.callerReason !== undefined ? { callerReason: p.callerReason } : {}),
+      ...(p.note !== undefined ? { note: p.note } : {}),
     });
     this.logger.warn(
       `[claw-ctx] compaction skipped: ${JSON.stringify({
@@ -1368,6 +1455,8 @@ export class ClawContextEngine {
         target: p.targetTokens ?? null,
         estimated: p.estimatedTokens,
         reason: p.reason,
+        ...(p.callerReason !== undefined ? { callerReason: p.callerReason } : {}),
+        ...(p.note !== undefined ? { note: p.note } : {}),
       })}`,
     );
   }
@@ -1375,7 +1464,7 @@ export class ClawContextEngine {
   // S2b B-2: sessionFile is a legacy locator only; host compaction call sites
   // never send it at top level (measured E2: embedded-agent `const m={…}` and
   // compact.queued payload both omit it — it only feeds the sessionTarget builder).
-  async compact(p: { sessionId: string; sessionKey?: string; sessionFile?: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force"; sessionTarget?: ContextEngineSessionTarget; agentId?: string }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown } }> {
+  async compact(p: { sessionId: string; sessionKey?: string; sessionFile?: string; tokenBudget?: number; force?: boolean; currentTokenCount?: number; compactionTarget?: string; customInstructions?: string; abortSignal?: AbortSignal; reserveForCrossDomain?: number; reserveForCI?: number; runtimeContext?: any; runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null; triggerReason?: "explicit" | "auto" | "force"; sessionTarget?: ContextEngineSessionTarget; agentId?: string; reason?: CompactReason; note?: string }): Promise<{ ok: boolean; compacted: boolean; reason?: string; result?: { summary?: string; tokensBefore: number; tokensAfter?: number; details?: unknown; summaryPreview?: string } }> {
     if (p.abortSignal?.aborted) return { ok: false, compacted: false, reason: "aborted" };
     this._session(p.sessionId);
 
@@ -1383,7 +1472,9 @@ export class ClawContextEngine {
     // afterTurn self-trigger passes "auto" explicitly.
     const triggerReason = p.triggerReason ?? (p.force ? "force" : "explicit");
 
-    const sessionFile = p.sessionFile;
+    // v6.25.0 (V2-1): the locator fallback is gated — gate-off resolution stays
+    // identical to 6.24.1 (no map lookup, no behaviour change on the tool path).
+    const sessionFile = p.sessionFile || (this._contextToolEnabled ? this._knownSessionFiles.get(p.sessionId) : undefined);
     // v6.20.0 storage-neutral compaction (design r2c2 §三). Both host compaction
     // call sites — embedded-agent (recovery) and compact.queued (preflight, the
     // v6.19.x defect path) — always pass a top-level sessionTarget and never a
@@ -1407,6 +1498,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason,
           estimatedTokens: curT,
           targetTokens: targetT,
@@ -1437,6 +1530,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason,
           estimatedTokens: curT,
           targetTokens: targetT,
@@ -1485,6 +1580,8 @@ export class ClawContextEngine {
           source: "runtime_delegate",
           effectiveBudget: typeof budget === "number" ? budget : undefined,
           triggerSource: typeof triggerSource === "string" ? triggerSource : undefined,
+          ...(p.reason !== undefined ? { reason: p.reason } : {}),
+          ...(p.note !== undefined ? { note: p.note } : {}),
         });
         // v6.20.1: positive-path observability. Success used to be silent, turning
         // every verification into archaeology-by-absence-of-failures. The single
@@ -1501,6 +1598,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason,
           estimatedTokens: curT,
           targetTokens: targetT,
@@ -1511,6 +1610,8 @@ export class ClawContextEngine {
       this._recordCompactionSkipped({
         sessionId: p.sessionId,
         triggerReason,
+        callerReason: p.reason,
+        note: p.note,
         reason,
         estimatedTokens: curT,
         targetTokens: targetT,
@@ -1528,6 +1629,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason,
           estimatedTokens: cur,
           targetTokens: effectiveThreshold,
@@ -1539,6 +1642,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason,
           estimatedTokens: cur,
           targetTokens: effectiveThreshold,
@@ -1553,6 +1658,8 @@ export class ClawContextEngine {
       this._recordCompactionSkipped({
         sessionId: p.sessionId,
         triggerReason,
+        callerReason: p.reason,
+        note: p.note,
         reason,
         estimatedTokens: cur,
         targetTokens: effectiveThreshold,
@@ -1585,6 +1692,8 @@ export class ClawContextEngine {
       this._recordCompactionSkipped({
         sessionId: p.sessionId,
         triggerReason,
+        callerReason: p.reason,
+        note: p.note,
         reason,
         estimatedTokens: p.currentTokenCount ?? 0,
         targetTokens,
@@ -1613,6 +1722,9 @@ export class ClawContextEngine {
       const result = await this._executeCompaction(sessionFile, targetTokens, p.sessionId, {
         overheadTokens: compactionOverhead + reserveForTarget,
         reserveTokens,
+        reason: p.reason,
+        note: p.note,
+        environment: this._compactionBriefEnabled ? this._collectBriefEnvironment(p) : undefined,
       });
       if (!result.compacted) {
         // M3.3 (§5.3): non-convergence must be visible in the log with both numbers.
@@ -1625,6 +1737,8 @@ export class ClawContextEngine {
         this._recordCompactionSkipped({
           sessionId: p.sessionId,
           triggerReason,
+          callerReason: p.reason,
+          note: p.note,
           reason: result.reason ?? "unknown",
           estimatedTokens: result.tokensBefore ?? 0,
           targetTokens,
@@ -1691,6 +1805,9 @@ export class ClawContextEngine {
               p.sessionId,
             );
             this._sessionState = extracted;
+            // v6.25.0 (WI-3): re-attach the pinned intent after the rebuild.
+            const pinned = this._contextToolEnabled ? this._pinnedIntents.get(p.sessionId) : undefined;
+            if (pinned !== undefined) this._sessionState.pinnedIntent = pinned;
             this.logger.info(`[claw-ctx] post-compact state rebuilt: entities=${extracted.entities?.length ?? 0}`);
           } catch (e: any) {
             this.logger.warn(`[claw-ctx] post-compact state rebuild failed: ${e?.message ?? e}`);
@@ -1723,8 +1840,20 @@ export class ClawContextEngine {
       } catch (e: any) {
         this.logger.warn(`[claw-ctx] post-compact state sync failed (non-blocking): ${e?.message ?? e}`);
       }
+      // v6.25.0 (WI-1): a successful tool-originated compaction feeds the
+      // proactive controller so the cue's cap/cooldown check stays truthful
+      // (V-7). Auto paths pass no p.reason and keep using _recordProactiveCompaction.
+      if (this._contextToolEnabled && p.reason !== undefined) {
+        this._proactiveCompaction.recordCompaction(
+          p.sessionId,
+          result.tokensBefore ?? 0,
+          result.tokensAfter ?? result.tokensBefore ?? 0,
+          targetTokens,
+          targetTokens,
+        );
+      }
       // v6.9.0 (ADR-4 §5.2): successful compaction outcome event
-      const details = (result.details ?? {}) as { removedCount?: number };
+      const details = (result.details ?? {}) as { removedCount?: number; keptCount?: number };
       optimizerObserver.emitCompactionCompleted({
         sessionId: p.sessionId,
         triggerReason,
@@ -1734,6 +1863,8 @@ export class ClawContextEngine {
         keptMessages: result.keptMsgs?.length ?? 0,
         durationMs: Date.now() - compactStart,
         ...(result.digest ? { digestRounds: result.digest.rounds, digestTokens: result.digest.tokens } : {}),
+        ...(p.reason !== undefined ? { reason: p.reason } : {}),
+        ...(p.note !== undefined ? { note: p.note } : {}),
       });
       // v6.11.0 P4: record compaction quality (proactive rate / missing %)
       optimizerMetricsCollector.recordCompactionQuality({
@@ -1744,6 +1875,32 @@ export class ClawContextEngine {
         removedCount: details.removedCount ?? 0,
         consistency: result.consistency ?? "notMeasured", // CX-12: unmeasured ≠ measured-pass
       });
+      // v6.25.0 (WI-5): opt-in trajectory record (one per successful local
+      // compaction; never on skip/delegate). Append failure is warn-only (V-6).
+      if (this._trajectoryEnabled) {
+        try {
+          const briefText = result.summaryBlock ?? "";
+          const write = appendCompactionRecord(this._workspaceDir(), {
+            ts: new Date().toISOString(),
+            sessionId: p.sessionId,
+            triggerReason,
+            reason: p.reason ?? (triggerReason === "auto" ? "context_pressure" : "manual"),
+            tokensBefore: result.tokensBefore ?? 0,
+            tokensAfter: result.tokensAfter ?? result.tokensBefore ?? 0,
+            keptCount: details.keptCount ?? result.keptMsgs?.length ?? 0,
+            removedCount: details.removedCount ?? 0,
+            briefTokens: estimateTokens(briefText),
+            briefHash: briefHash(briefText),
+            brief: briefText,
+            digestRounds: result.digest?.rounds ?? null,
+          });
+          if (!write.ok) {
+            this.logger.warn(`[claw-ctx] trajectory append failed (non-blocking): ${write.error ?? "unknown"}`);
+          }
+        } catch (e: any) {
+          this.logger.warn(`[claw-ctx] trajectory append failed (non-blocking): ${e?.message ?? e}`);
+        }
+      }
       return {
         ok: true,
         compacted: true,
@@ -1752,6 +1909,7 @@ export class ClawContextEngine {
           tokensBefore: result.tokensBefore,
           tokensAfter: result.tokensAfter,
           details: result.details,
+          summaryPreview: (result.summaryBlock ?? "").slice(0, SUMMARY_PREVIEW_MAX_CHARS),
         },
       };
     } catch (e: any) {
@@ -1768,7 +1926,7 @@ export class ClawContextEngine {
     sessionFile: string,
     targetTokens: number,
     sessionId: string,
-    opts: { overheadTokens?: number; reserveTokens?: number } = {}
+    opts: { overheadTokens?: number; reserveTokens?: number; reason?: CompactReason; note?: string; environment?: string[] } = {}
   ): Promise<{ compacted: boolean; reason?: string; summary: string; tokensBefore: number; tokensAfter?: number; details?: unknown; keptMsgs?: Array<{ line: string; type: string; message?: any }>; summaryBlock?: string; digest?: { rounds: number; tokens: number }; consistency?: "pass" | "rejected" | "degraded"; converged?: boolean }> {
     const lines = fs.readFileSync(sessionFile, "utf-8").split("\n").filter(l => l.trim());
     const entries: Array<{ line: string; type: string; message?: any; derived?: unknown }> = [];
@@ -1863,18 +2021,46 @@ export class ClawContextEngine {
 
     const useSemantic = this.config.compressionStrategy === "semantic";
 
+    // v6.25.0 (WI-2): brief ceiling inside the M3.3 summary reserve.
+    const briefMaxTokens = this._compactionBriefEnabled
+      ? Math.min(BRIEF_MAX_TOKENS, Math.floor(targetTokens * SUMMARY_RESERVE_RATIO))
+      : 0;
+    const lastHeader = headers.length > 0 ? headers[headers.length - 1] : entries[0];
+    let lastHeaderId = "root";
+    try { lastHeaderId = JSON.parse(lastHeader.line).id ?? "root"; } catch { /* ok */ }
+
     let keptMsgs: Array<{ line: string; type: string; message?: any }>;
     let summaryBlock: string;
     // v6.11.0 P2: three-section self-consistency verdict (semantic branch only)
     let consistencyVerdict: "pass" | "rejected" | "degraded" | undefined;
     let removedCount: number;
     let removedMsgs: Array<{ line: string; type: string; message?: any }> = [];
+    // v6.25.0 (WI-2): digest computed before the brief (gate-on only).
+    let briefDigest: DigestComputation | null = null;
 
     if (useSemantic) {
       // v4.22.0: Semantic compression — preserve important messages
-      const result: CompressionResult = this._semanticCompressor.compress(
-        sourceEntries, msgTokens, targetTokens
-      );
+      const briefOverride = this._compactionBriefEnabled
+        ? (ctx: { removedMsgs: Array<{ message?: any }>; removedCount: number; decisions: string[]; entities: string[]; topics: string[] }) => {
+            const computed = this._computeStructuralDigest(
+              ctx.removedMsgs as Array<{ line: string; type: string; message?: any }>,
+              oldDigestText, oldDigestRound, sessionId, lastHeaderId,
+            );
+            briefDigest = computed;
+            return renderCompactionBrief(this._buildBriefInput({
+              sessionId,
+              removedMsgs: ctx.removedMsgs as Array<{ line: string; type: string; message?: any }>,
+              removedCount: ctx.removedCount,
+              digest: computed?.digest ?? null,
+              note: opts.note,
+              environment: opts.environment,
+              maxTokens: briefMaxTokens,
+            }));
+          }
+        : undefined;
+      const result: CompressionResult = briefOverride
+        ? this._semanticCompressor.compress(sourceEntries, msgTokens, targetTokens, briefOverride)
+        : this._semanticCompressor.compress(sourceEntries, msgTokens, targetTokens);
       // v6.11.0 P2: surface self-consistency verdict for P4 accounting
       consistencyVerdict = result.consistency?.status;
       keptMsgs = result.keptIndices.map(i => sourceEntries[i]);
@@ -1897,7 +2083,12 @@ export class ClawContextEngine {
         keepBudgetRatio: this.config.keepBudgetRatio,
         minKeepFloor: this.config.minKeepFloor,
       });
-      const selection = selectNewestWithinBudget(msgTokens, targetTokens, keepConfig);
+      // v6.25.0 (WI-2): when the brief is on, reserve its slice of the target so
+      // kept + brief fits (semantic branch already reserves SUMMARY_RESERVE_RATIO).
+      const selectionTarget = this._compactionBriefEnabled
+        ? Math.max(0, targetTokens - briefMaxTokens)
+        : targetTokens;
+      const selection = selectNewestWithinBudget(msgTokens, selectionTarget, keepConfig);
       let keepFrom = selection.indices.length > 0 ? selection.indices[0] : sourceEntries.length;
       // v6.18.0: an empty keep set is never acceptable. If the dual constraint
       // still selected nothing (defensive: floor guard in the policy), keep the
@@ -1917,13 +2108,23 @@ export class ClawContextEngine {
       removedCount = keepFrom;
 
       const oldMsgs = sourceEntries.slice(0, removedCount);
-      summaryBlock = this._buildSummary(oldMsgs, removedCount);
+      let briefInput: BriefInput | undefined;
+      if (this._compactionBriefEnabled) {
+        briefDigest = this._computeStructuralDigest(oldMsgs, oldDigestText, oldDigestRound, sessionId, lastHeaderId);
+        briefInput = this._buildBriefInput({
+          sessionId,
+          removedMsgs: oldMsgs,
+          removedCount,
+          digest: briefDigest?.digest ?? null,
+          note: opts.note,
+          environment: opts.environment,
+          maxTokens: briefMaxTokens,
+        });
+      }
+      summaryBlock = this._buildSummary(oldMsgs, removedCount, briefInput);
       removedMsgs = oldMsgs;
       keptMsgs = sourceEntries.slice(removedCount);
     }
-    const lastHeader = headers.length > 0 ? headers[headers.length - 1] : entries[0];
-    let lastHeaderId = "root";
-    try { lastHeaderId = JSON.parse(lastHeader.line).id ?? "root"; } catch { /* ok */ }
 
     // ── M3.2 (task book §5.2.0): fold oversized KEPT messages ────────────────
     // Placement is a hard rule: after keptMsgs is chosen, BEFORE the digest pass.
@@ -1977,35 +2178,15 @@ export class ClawContextEngine {
     let digestEntryLine: string | null = null;
     let digestInfo: { rounds: number; tokens: number } | null = null;
     let digestRound: number | null = null;
-    if (STRUCTURAL_DIGEST_ENABLED) {
-      try {
-        const sources: DigestSourceMessage[] = removedMsgs.map((e) => {
-          let id = "unknown";
-          try { id = JSON.parse(e.line).id ?? "unknown"; } catch { /* keep unknown */ }
-          const msg = e.message ?? {};
-          return { id, role: msg.role, content: msg.content };
-        });
-        const oldDigest = oldDigestText ? parseDigest(oldDigestText) : null;
-        const round = (oldDigestRound ?? oldDigest?.rounds ?? 0) + 1;
-        digestRound = round;
-        const digest = runStructuralDigest(sources, oldDigest, sessionId, round);
-        if (digest) {
-          const text = serializeDigest(digest);
-          if (text) {
-            const derived = makeDerivedMeta({
-              derivedBy: "structural-digest",
-              sourceSessionId: sessionId,
-              sourceEntryIds: sources.map((s) => s.id).filter((id) => id !== "unknown"),
-              round,
-            });
-            digestEntryLine = JSON.stringify({ type: "message", id: this._makeId(), parentId: lastHeaderId, timestamp: new Date().toISOString(), digestRound: round, derived, message: { role: "user", content: text } });
-            digestInfo = { rounds: digest.rounds, tokens: estimateTokens(text) };
-          }
-        }
-      } catch (e: any) {
-        this.logger.warn(`[claw-ctx] structural digest extraction skipped (fallback to plain compaction): ${e?.message ?? e}`);
-        digestEntryLine = null;
-        digestInfo = null;
+    {
+      // v6.25.0 (WI-2): when the brief is on, the digest was already computed
+      // before the brief render (digest-first ordering). Otherwise compute here
+      // exactly as before (gate-off order unchanged).
+      const computed = briefDigest ?? this._computeStructuralDigest(removedMsgs, oldDigestText, oldDigestRound, sessionId, lastHeaderId);
+      if (computed) {
+        digestEntryLine = computed.entryLine;
+        digestInfo = computed.info;
+        digestRound = computed.round;
       }
     }
 
@@ -2779,11 +2960,280 @@ export class ClawContextEngine {
     return { attempted: true, compacted: result.compacted };
   }
 
+  // ── v6.25.0: CAT scaffolding helpers ─────────────────────────────
+
+  private _workspaceDir(): string {
+    return this.config.workspaceDir || process.cwd();
+  }
+
+  /**
+   * v6.25.0 (WI-2): extract the structural digest (merged + truncated) and
+   * its transcript entry line. Same logic the inline block used before; any
+   * failure falls back to plain compaction (returns null).
+   */
+  private _computeStructuralDigest(
+    removedMsgs: Array<{ line: string; type: string; message?: any }>,
+    oldDigestText: string | null,
+    oldDigestRound: number | null,
+    sessionId: string,
+    lastHeaderId: string,
+  ): DigestComputation | null {
+    if (!STRUCTURAL_DIGEST_ENABLED) return null;
+    try {
+      const sources: DigestSourceMessage[] = removedMsgs.map((e) => {
+        let id = "unknown";
+        try { id = JSON.parse(e.line).id ?? "unknown"; } catch { /* keep unknown */ }
+        const msg = e.message ?? {};
+        return { id, role: msg.role, content: msg.content };
+      });
+      const oldDigest = oldDigestText ? parseDigest(oldDigestText) : null;
+      const round = (oldDigestRound ?? oldDigest?.rounds ?? 0) + 1;
+      const digest = runStructuralDigest(sources, oldDigest, sessionId, round);
+      if (!digest) return null;
+      const text = serializeDigest(digest);
+      if (!text) return { digest, entryLine: null, info: null, round };
+      const derived = makeDerivedMeta({
+        derivedBy: "structural-digest",
+        sourceSessionId: sessionId,
+        sourceEntryIds: sources.map((s) => s.id).filter((id) => id !== "unknown"),
+        round,
+      });
+      const entryLine = JSON.stringify({
+        type: "message",
+        id: this._makeId(),
+        parentId: lastHeaderId,
+        timestamp: new Date().toISOString(),
+        digestRound: round,
+        derived,
+        message: { role: "user", content: text },
+      });
+      return { digest, entryLine, info: { rounds: digest.rounds, tokens: estimateTokens(text) }, round };
+    } catch (e: any) {
+      this.logger.warn(`[claw-ctx] structural digest extraction skipped (fallback to plain compaction): ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
+  private _collectSentenceMatches(texts: string[], predicate: (sentence: string) => boolean, max = 20): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of texts) {
+      if (!raw) continue;
+      const sentences = raw.split(/[\n]+|[.!?。！？]+/);
+      for (const part of sentences) {
+        const s = part.trim().replace(/\s+/g, " ");
+        if (!s || s.length > 400) continue;
+        if (!predicate(s)) continue;
+        const key = s.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(s);
+        if (out.length >= max) return out;
+      }
+    }
+    return out;
+  }
+
+  private _collectBriefEnvironment(p: { runtimeContext?: any }): string[] | undefined {
+    const runtimeCwd = p?.runtimeContext && typeof p.runtimeContext.cwd === "string"
+      ? p.runtimeContext.cwd.trim()
+      : "";
+    const configured = typeof this.config.workspaceDir === "string" ? this.config.workspaceDir.trim() : "";
+    const cwd = runtimeCwd || configured;
+    return cwd ? [`cwd: ${cwd}`] : undefined;
+  }
+
+  private _buildBriefInput(p: {
+    sessionId: string;
+    removedMsgs: Array<{ line: string; type: string; message?: any }>;
+    removedCount: number;
+    digest: ReturnType<typeof runStructuralDigest>;
+    note?: string;
+    environment?: string[];
+    maxTokens: number;
+  }): BriefInput {
+    const msgs = p.removedMsgs.map((e) => ({
+      role: typeof e.message?.role === "string" ? e.message.role : "user",
+      content: extractText(e.message),
+    }));
+    const texts = msgs.map((m) => m.content);
+
+    const done = SessionStateExtractor.extractActionDescriptions(msgs);
+
+    let decisions: string[] = [];
+    if (p.digest) {
+      decisions = [
+        ...p.digest.confirmed.map((f) => f.claim),
+        ...(p.digest.claims ?? [])
+          .filter((c) => c.kind === "fact" || c.kind === "decision")
+          .map((c) => c.claim),
+      ];
+    }
+    if (decisions.length === 0) {
+      try {
+        decisions = SessionStateExtractor.extract(msgs, p.sessionId).decisions.map((d) => d.description);
+      } catch { decisions = []; }
+    }
+
+    const rejectedConstraints: string[] = [];
+    if (p.digest) {
+      for (const r of p.digest.rejected) {
+        rejectedConstraints.push(r.reason ? `${r.approach} — ${r.reason}` : r.approach);
+      }
+      for (const pf of p.digest.pitfalls) {
+        rejectedConstraints.push(`${pf.api}: ${pf.pitfall}${pf.workaround ? ` (${pf.workaround})` : ""}`);
+      }
+      for (const c of p.digest.claims ?? []) {
+        if (c.kind === "rejected" || c.kind === "pitfall") rejectedConstraints.push(c.claim);
+      }
+    }
+    rejectedConstraints.push(...this._collectSentenceMatches(
+      texts,
+      (s) => CONSTRAINT_EN_RE.test(s) || CONSTRAINT_CJK_RE.test(s),
+    ));
+
+    const open = this._collectSentenceMatches(
+      texts,
+      (s) => {
+        const lower = s.toLowerCase();
+        return UNRESOLVED_WORDS.some((w) => lower.includes(w.toLowerCase()));
+      },
+      10,
+    );
+
+    return {
+      removedCount: p.removedCount,
+      ...(this.getPinnedIntent(p.sessionId) !== undefined ? { pinnedIntent: this.getPinnedIntent(p.sessionId) } : {}),
+      done,
+      decisions,
+      rejectedConstraints,
+      open,
+      ...(p.environment && p.environment.length > 0 ? { environment: p.environment } : {}),
+      ...(p.note !== undefined ? { note: p.note } : {}),
+      maxTokens: p.maxTokens,
+    };
+  }
+
+  private _attachPinnedIntent(sessionId: string, value: string): void {
+    if (this._sessionState && this._sessionState.sessionId === sessionId) {
+      this._sessionState.pinnedIntent = value;
+    }
+  }
+
+  private _ensurePinnedIntent(
+    sessionId: string,
+    messages: Array<{ role?: string; content?: unknown }>,
+  ): void {
+    if (!this._contextToolEnabled) return;
+    let existing = this._pinnedIntents.get(sessionId);
+    if (!existing && !this._pinnedIntentLoaded.has(sessionId)) {
+      this._pinnedIntentLoaded.add(sessionId);
+      existing = loadPinnedIntent(this._workspaceDir(), sessionId);
+      if (existing) this._pinnedIntents.set(sessionId, existing);
+    }
+    if (existing) {
+      this._attachPinnedIntent(sessionId, existing);
+      return;
+    }
+    const candidate = pickPinnedIntent(messages);
+    if (!candidate) return;
+    this._pinnedIntents.set(sessionId, candidate);
+    this._attachPinnedIntent(sessionId, candidate);
+    savePinnedIntent(this._workspaceDir(), sessionId, candidate);
+  }
+
+  /**
+   * v6.25.0 (WI-4): note a semantic milestone for a session. This explicit API
+   * is the only milestone entry point in 6.25.0; it is a no-op when
+   * contextTool.enabled is false.
+   */
+  noteMilestone(sessionId: string, kind: MilestoneKind): void {
+    this._stageTrigger.noteMilestone(sessionId, kind);
+  }
+
+  /** v6.25.0 (WI-3): pinned first substantive user message, when captured. */
+  getPinnedIntent(sessionId?: string): string | undefined {
+    if (!this._contextToolEnabled) return undefined;
+    const sid = sessionId ?? this.sid;
+    if (!sid) return undefined;
+    let value = this._pinnedIntents.get(sid);
+    if (!value && !this._pinnedIntentLoaded.has(sid)) {
+      this._pinnedIntentLoaded.add(sid);
+      value = loadPinnedIntent(this._workspaceDir(), sid);
+      if (value) this._pinnedIntents.set(sid, value);
+    }
+    if (value) this._attachPinnedIntent(sid, value);
+    return value;
+  }
+
+  /**
+   * v6.25.0 (WI-4 / C-1): append the one-line context cue when eligible. The
+   * pre-cue pressure is measured with the final system prompt (same caliber as
+   * the returned estimatedTokens), and the cue is appended once so the budget
+   * enforcement counts it exactly once.
+   */
+  private _maybeAppendContextCue(
+    p: {
+      sessionId: string;
+      messages: any[];
+      tokenBudget?: number;
+      availableTools?: Set<string>;
+      prompt?: string;
+      runtimeContext?: any;
+      runtimeSettings?: { limits?: { promptTokenBudget?: number | null; maxOutputTokens?: number | null } } | null;
+    },
+    systemPrompt: string | undefined,
+  ): string | undefined {
+    if (!this._contextCueEnabled) return systemPrompt;
+    const budgetLimit = p.tokenBudget ?? 8000;
+    const promptForMeasure = p.prompt === undefined
+      ? extractText(p.messages[p.messages.length - 1])
+      : p.prompt;
+    // C-1: same caliber as the returned estimatedTokens — include the host
+    // runtime parts exactly as _enforceAssembleBudget does.
+    const runtimeParts = this._runtimeRequestParts(p.runtimeContext);
+    const preCue = this._measureRequest(p.sessionId, p.messages, {
+      availableTools: p.availableTools,
+      systemPrompt: systemPrompt || runtimeParts.systemPrompt,
+      toolSchemas: runtimeParts.toolSchemas,
+      prompt: promptForMeasure,
+      runtimeContext: p.runtimeContext,
+    });
+    const n = preCue.estimatedPromptTokens;
+    let kind: string | undefined;
+    const milestone = this._stageTrigger.peekMilestone(p.sessionId);
+    if (milestone) {
+      kind = milestone;
+    } else {
+      const { targetTokens } = this._resolveTargetBudget(
+        budgetLimit,
+        p.runtimeSettings,
+        preCue.overheadTokens,
+      );
+      if (
+        targetTokens > 0 &&
+        n >= Math.floor(targetTokens * (1 - DEFAULT_STAGE_TRIGGER_CONFIG.boundaryBonus))
+      ) {
+        kind = "context_pressure";
+      }
+    }
+    if (!kind) return systemPrompt;
+    if (n < DEFAULT_STAGE_TRIGGER_CONFIG.minTokens) return systemPrompt;
+    if (!this._proactiveCompaction.getAvailability(p.sessionId).allowed) return systemPrompt;
+    const cueLine = `[context] ${n} tokens used; ctx_compact is available (reason: ${kind})`;
+    const cueTokens = FallbackCounter.estimate(cueLine);
+    if (n + cueTokens > budgetLimit) return systemPrompt;
+    return systemPrompt ? `${systemPrompt}\n\n${cueLine}` : cueLine;
+  }
+
   /** Build a concise summary from old messages */
   // v6.11.0 note: THIRD summary format variant — unification deferred to v6.12
   // (see inbox/inbox-plan/v6110-detailed-design-jarvis.md §7-A; do not add a
   // fourth shape here).
-  private _buildSummary(oldMsgs: Array<{ message?: any }>, count: number): string {
+  private _buildSummary(oldMsgs: Array<{ message?: any }>, count: number, briefInput?: BriefInput): string {
+    // v6.25.0 (WI-2): brief renderer replaces the legacy block when supplied
+    // (gate-on only); undefined ⇒ byte-identical legacy body.
+    if (briefInput) return renderCompactionBrief(briefInput);
     const topics = new Set<string>();
     const keywordSet = new Set([
       "code", "bug", "fix", "deploy", "test", "refactor", "build",
@@ -2835,6 +3285,7 @@ export class ClawContextEngine {
 
   async maintain(p: { sessionId: string; sessionKey?: string; sessionFile: string; runtimeContext?: Record<string, unknown> }): Promise<{ changed: boolean; bytesFreed: number; rewrittenEntries: number }> {
     this._session(p.sessionId);
+    if (p.sessionFile) this._knownSessionFiles.set(p.sessionId, p.sessionFile);
 
     // M3.2 / §5.2.1: fold-directory GC rides along with memory decay. `maintain`
     // is the only stable periodic entry point (post-turn and post-compaction), so
@@ -2916,6 +3367,7 @@ export class ClawContextEngine {
     // compaction-derived store and the checkpoint(snapshot) call below.
     if (this.isExcludedSession(p.sessionId)) return;
     this._session(p.sessionId);
+    if (p.sessionFile) this._knownSessionFiles.set(p.sessionId, p.sessionFile);
 
     // v5.9.3: Ingest new messages when afterTurn is called directly (without prior ingest)
     if (p.messages && p.messages.length > 0) {
@@ -3303,6 +3755,11 @@ export class ClawContextEngine {
     this._turnRequestTokens.delete(sessionId);
     this._proactiveCompaction.resetSession(sessionId);
     this._calibration.reset(sessionId);
+    // v6.25.0 (C-3 / V2-2): evict the CAT per-session caches too. The pinned-intent
+    // sidecar file stays on disk — restart survival reads it on next bootstrap.
+    this._knownSessionFiles.delete(sessionId);
+    this._pinnedIntents.delete(sessionId);
+    this._pinnedIntentLoaded.delete(sessionId);
     this.logger.debug?.(`[claw-ctx] session ${sessionId} cache released`);
 
     // v5.11.3: Close checkpoint so this session is not returned by sessionGetUnclosed

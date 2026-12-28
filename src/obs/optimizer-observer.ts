@@ -8,6 +8,7 @@
  */
 
 import type { OptimizationStrategy } from "../model-profile.js";
+import type { CompactReason } from "../compaction-brief.js";
 
 /**
  * v6.9.0: Compaction event payloads (ADR-4, design §5.1).
@@ -42,6 +43,9 @@ export interface CompactionCompletedEventData {
    * runtimeContext.trigger value ("budget" | "overflow" | …) instead.
    */
   triggerSource?: string;
+  /** v6.25.0 (WI-1): caller-declared reason / optional note (present only when supplied). */
+  reason?: CompactReason;
+  note?: string;
 }
 
 export interface CompactionSkippedEventData {
@@ -50,6 +54,9 @@ export interface CompactionSkippedEventData {
   triggerReason: "explicit" | "auto" | "force";
   reason: string;
   tokensBefore: number;
+  /** v6.25.0 (WI-1): caller-declared reason / optional note (present only when supplied). */
+  callerReason?: CompactReason;
+  note?: string;
 }
 
 /**

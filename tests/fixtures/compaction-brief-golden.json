@@ -1,0 +1,14 @@
+{
+  "input": {
+    "removedCount": 12,
+    "pinnedIntent": "Add a compaction brief to claw-ctx and keep the default output unchanged.",
+    "done": ["Implemented src/compaction-brief.ts", "Added golden test"],
+    "decisions": ["Brief renderer is pure over BriefInput", "Gates default to false"],
+    "rejectedConstraints": ["Rejected LLM summarizer for 6.25.0", "Do not change contracts.tools"],
+    "open": ["Wire brief into semantic-compressor"],
+    "environment": ["cwd: /work/claw-ctx"],
+    "note": "subtask done; continue with tests",
+    "maxTokens": 1200
+  },
+  "expected": "[Compaction Brief v1 — 12 earlier messages summarized]\nTask intent: Add a compaction brief to claw-ctx and keep the default output unchanged.\nDone:\n- Implemented src/compaction-brief.ts\n- Added golden test\nDecisions:\n- Brief renderer is pure over BriefInput\n- Gates default to false\nRejected / constraints:\n- Rejected LLM summarizer for 6.25.0\n- Do not change contracts.tools\nOpen:\n- Wire brief into semantic-compressor\nEnvironment:\n- cwd: /work/claw-ctx\nAgent note: subtask done; continue with tests\n\nContinue with the current task using the remaining recent context below."
+}
