@@ -11,6 +11,81 @@ import { resolveHostContextWindow } from "../src/host-window.js";
 import { ContextCapability } from "../src/capability/index.js";
 import { Type } from "@sinclair/typebox";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginToolContext,
+  OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { NOTE_MAX_CHARS, type CompactReason } from "../src/compaction-brief.js";
+
+type CompactToolAudience = NonNullable<OpenClawPluginToolContext["memoryAudience"]>;
+
+interface CompactSessionHostCtx {
+  sessionId?: string;
+  memoryAudience?: CompactToolAudience;
+}
+
+export type ResolveCompactSessionResult =
+  | { ok: true; sessionId: string; source: "host" }
+  | { ok: true; sessionId: string; source: "param" }
+  | { ok: false; code: "host_conflict" | "param_conflict" | "missing"; reason: string };
+
+const COMPACT_REASONS: readonly CompactReason[] = [
+  "subtask_complete",
+  "strategy_switch",
+  "error_recovery",
+  "context_pressure",
+  "manual",
+];
+
+function normalizeSessionId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * v6.25.0 (WI-1 / Vision V-1): pure fail-closed session resolver for
+ * ctx_compact. Host-supplied values win; two disagreeing host values are
+ * refused (no silent precedence); a conflicting param is refused; a param is
+ * accepted only when the host supplies no session id (trusted back-compat).
+ */
+export function resolveCompactSession(
+  ctx: CompactSessionHostCtx | null | undefined,
+  params: { sessionId?: unknown } | null | undefined,
+): ResolveCompactSessionResult {
+  const audience = ctx?.memoryAudience;
+  const hostA = audience?.kind === "conversation"
+    ? normalizeSessionId(audience.sessionId)
+    : undefined;
+  const hostB = normalizeSessionId(ctx?.sessionId);
+  if (hostA && hostB && hostA !== hostB) {
+    return {
+      ok: false,
+      code: "host_conflict",
+      reason: "host session ids disagree (memoryAudience.sessionId vs ctx.sessionId)",
+    };
+  }
+  const host = hostA ?? hostB;
+  const param = normalizeSessionId(params?.sessionId);
+  if (host && param && param !== host) {
+    return {
+      ok: false,
+      code: "param_conflict",
+      reason: "sessionId conflicts with the calling session",
+    };
+  }
+  if (host) return { ok: true, sessionId: host, source: "host" };
+  if (param) return { ok: true, sessionId: param, source: "param" };
+  return {
+    ok: false,
+    code: "missing",
+    reason: "no session id: call from a conversation session or pass sessionId",
+  };
+}
+
+function isCompactReason(value: unknown): value is CompactReason {
+  return typeof value === "string" && (COMPACT_REASONS as readonly string[]).includes(value);
+}
 
 // v6.15.1: engineRef must survive duplicate plugin registrations. OpenClaw can
 // instantiate the same plugin twice (metadata + runtime load paths), and a
@@ -75,7 +150,11 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     } else {
       api.logger.debug?.("[claw-ctx] context window unknown: host config has no model window; window/threshold checks stay off");
     }
-    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number; memoryExcludeSessionPrefixes?: string[]; recoveryMaxSessions?: number; recoveryMaxItemChars?: number; recoveryMaxTotalChars?: number } = {
+    const contextToolConfig = pluginConfig.contextTool && typeof pluginConfig.contextTool === "object"
+      ? pluginConfig.contextTool as Record<string, unknown>
+      : undefined;
+    const contextToolEnabled = contextToolConfig?.enabled === true;
+    const config: { workspaceDir?: string; topK: number; debug: boolean; modelContextWindow?: number; hostConfig?: unknown; stageTrigger?: Record<string, unknown>; continuationGuard?: Record<string, unknown>; memoryExcludeTags?: string[]; memoryMaxItemChars?: number; memoryExcludeSessionPrefixes?: string[]; recoveryMaxSessions?: number; recoveryMaxItemChars?: number; recoveryMaxTotalChars?: number; contextTool?: Record<string, unknown>; compactionBrief?: Record<string, unknown> } = {
       workspaceDir: typeof pluginConfig.workspaceDir === "string" ? pluginConfig.workspaceDir : undefined,
       topK: typeof pluginConfig.topK === "number" ? (pluginConfig.topK as number) : 10,
       debug: pluginConfig.debug === true,
@@ -103,6 +182,10 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
         ? (pluginConfig.recoveryMaxItemChars as number) : undefined,
       recoveryMaxTotalChars: typeof pluginConfig.recoveryMaxTotalChars === "number"
         ? (pluginConfig.recoveryMaxTotalChars as number) : undefined,
+      // v6.25.0 CAT scaffolding gates (absent ⇒ default off)
+      contextTool: contextToolConfig,
+      compactionBrief: pluginConfig.compactionBrief && typeof pluginConfig.compactionBrief === "object"
+        ? pluginConfig.compactionBrief as Record<string, unknown> : undefined,
     };
 
     const instanceId = `ctx-${Math.random().toString(36).slice(2, 8)}`;
@@ -201,27 +284,91 @@ const plugin: ReturnType<typeof definePluginEntry> = definePluginEntry({
     // v6.5.1: register contract tools — names must match openclaw.plugin.json
     // contracts.tools exactly. Implements the real ContextCapability API.
     if (typeof (api as any).registerTool === "function") {
-      const capability = new ContextCapability();
+      const capability = contextToolEnabled
+        ? new ContextCapability(config as Record<string, unknown>, { engineProvider: () => shared.engine })
+        : new ContextCapability();
 
-      (api as any).registerTool({
-        name: "ctx_compact",
-        description: "Manually trigger context compaction for a session",
-        parameters: Type.Object({
-          sessionId: Type.String({ description: "Target session ID" }),
-          strategy: Type.Optional(Type.Union([Type.Literal("aggressive"), Type.Literal("balanced"), Type.Literal("conservative")], { description: "Compaction strategy" })),
-          threshold: Type.Optional(Type.Number({ description: "Target token budget (context window size in tokens)" })),
-          force: Type.Optional(Type.Boolean({ description: "Force compaction" })),
-        }),
-        async execute(_toolCallId: string, params: { sessionId: string; strategy?: "aggressive" | "balanced" | "conservative"; threshold?: number; force?: boolean }) {
-          const result = await capability.compact({
-            sessionId: params.sessionId,
-            strategy: params.strategy ?? "balanced",
-            targetBudget: params.threshold,
-            force: params.force ?? false,
-          });
-          return toToolResult(result);
-        },
-      });
+      if (contextToolEnabled) {
+        // v6.25.0 (WI-1): factory-shaped tool — the host supplies the calling
+        // session context; the model needs no sessionId in a conversation.
+        const ctxCompactFactory: OpenClawPluginToolFactory = (ctx) => ({
+          name: "ctx_compact",
+          description:
+            "Compact this conversation's context at a milestone — after finishing a sub-task, " +
+            "before switching approach, after repeated failures, or when the context has grown large. " +
+            "Compacts the calling session by default; no sessionId is needed in a conversation session.",
+          parameters: Type.Object({
+            sessionId: Type.Optional(Type.String({ description: "Target session ID (optional; defaults to the calling session)" })),
+            strategy: Type.Optional(Type.Union([Type.Literal("aggressive"), Type.Literal("balanced"), Type.Literal("conservative")], { description: "Compaction strategy" })),
+            threshold: Type.Optional(Type.Number({ description: "Target token budget (context window size in tokens)" })),
+            force: Type.Optional(Type.Boolean({ description: "Force compaction" })),
+            reason: Type.Optional(Type.Union([
+              Type.Literal("subtask_complete"),
+              Type.Literal("strategy_switch"),
+              Type.Literal("error_recovery"),
+              Type.Literal("context_pressure"),
+              Type.Literal("manual"),
+            ], { description: "Why compaction is requested (default: manual)" })),
+            note: Type.Optional(Type.String({ maxLength: NOTE_MAX_CHARS, description: "Optional note for the next turn (≤200 chars)" })),
+          }),
+          async execute(_toolCallId: string, params: { sessionId?: string; strategy?: "aggressive" | "balanced" | "conservative"; threshold?: number; force?: boolean; reason?: CompactReason; note?: string }) {
+            const resolved = resolveCompactSession(ctx, params);
+            if (!resolved.ok) {
+              api.logger.warn(`[claw-ctx] ctx_compact refused (${resolved.code}): ${resolved.reason}`);
+              return toToolResult({ ok: false, compacted: false, error: resolved.reason, errorCode: resolved.code });
+            }
+            const callerReason: CompactReason = isCompactReason(params.reason) ? params.reason : "manual";
+            const note = typeof params.note === "string"
+              ? params.note.trim().slice(0, NOTE_MAX_CHARS) || undefined
+              : undefined;
+            const result = await capability.compact({
+              sessionId: resolved.sessionId,
+              strategy: params.strategy ?? "balanced",
+              targetBudget: params.threshold,
+              force: params.force ?? false,
+              reason: callerReason,
+              ...(note !== undefined ? { note } : {}),
+            });
+            return toToolResult({
+              // v6.25.0 receipt (FR-2)
+              compacted: result.compacted ?? false,
+              tokensBefore: result.originalTokens ?? 0,
+              tokensAfter: result.compressedTokens ?? result.originalTokens ?? 0,
+              reason: callerReason,
+              summaryPreview: result.summaryPreview ?? "",
+              // backwards-compatible fields retained
+              ok: result.ok,
+              originalTokens: result.originalTokens,
+              compressedTokens: result.compressedTokens,
+              removedMessages: result.removedMessages,
+              duration: result.duration,
+              ...(result.reason !== undefined ? { skipReason: result.reason } : {}),
+            });
+          },
+        }) as any;
+        (api as any).registerTool(ctxCompactFactory);
+      } else {
+        // Gate off: registration/schema/execute stay byte-identical to 6.24.1.
+        (api as any).registerTool({
+          name: "ctx_compact",
+          description: "Manually trigger context compaction for a session",
+          parameters: Type.Object({
+            sessionId: Type.String({ description: "Target session ID" }),
+            strategy: Type.Optional(Type.Union([Type.Literal("aggressive"), Type.Literal("balanced"), Type.Literal("conservative")], { description: "Compaction strategy" })),
+            threshold: Type.Optional(Type.Number({ description: "Target token budget (context window size in tokens)" })),
+            force: Type.Optional(Type.Boolean({ description: "Force compaction" })),
+          }),
+          async execute(_toolCallId: string, params: { sessionId: string; strategy?: "aggressive" | "balanced" | "conservative"; threshold?: number; force?: boolean }) {
+            const result = await capability.compact({
+              sessionId: params.sessionId,
+              strategy: params.strategy ?? "balanced",
+              targetBudget: params.threshold,
+              force: params.force ?? false,
+            });
+            return toToolResult(result);
+          },
+        });
+      }
 
       (api as any).registerTool({
         name: "ctx_build",

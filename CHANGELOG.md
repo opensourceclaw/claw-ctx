@@ -12,6 +12,47 @@ upgrade is a separate decision (B-2, Peter ruling 2026-11-06).
      Nested keys scope the bump to the direct holder; eslint keeps 3.1.5.
 -->
 
+## [6.25.0] - 2026-12-28
+
+### Added
+
+- **`contextTool.enabled` bundle gate (default false)** — factory-shaped
+  `ctx_compact` with host session resolution (host `sessionId` /
+  `memoryAudience.sessionId`; host conflict / param conflict / missing →
+  fail-closed refusal), optional `reason` / `note`, receipt fields
+  (`compacted`, `tokensBefore`, `tokensAfter`, `reason`, `summaryPreview`), and
+  `sessionFile` locator fallback in `compact()`. Gate off keeps the 6.24.1
+  object-form registration and schema byte-identical.
+- **`compactionBrief.enabled` (default false, independent of `contextTool`)** —
+  structured rule-based brief replacing the legacy summary in both producers
+  (`Task intent` / `Done` / `Decisions` / `Rejected / constraints` / `Open` /
+  `Environment` / `Agent note`; 1200-token cap; deterministic drop order;
+  `Task intent` never dropped).
+- **`contextTool.cue` (default false)** — one-line
+  `[context] <N> tokens used; ctx_compact is available (reason: <kind>)` cue in
+  `assemble()`, same-caliber `<N>` (post-`finalSys`), suppressed when the
+  proactive controller's cap is exhausted or its cooldown is active.
+- **`contextTool.trajectoryLog` (default false)** — append one JSONL record per
+  successful local compaction to
+  `<workspace>/.claw-ctx/trajectory/compactions.jsonl` (size-rotated 10 MiB × 3).
+
+### Notes
+
+- **V2-3** — the context cue has a 50000-token floor and is intentionally
+  unreachable when `budgetLimit < minTokens` (or no realistic `tokenBudget` is
+  supplied); cue tests use 128000. Acceptance reports the serving-host
+  `tokenBudget` caliber.
+- **V2-5/V2-6** — the trajectory `brief` field holds whatever the producer
+  emitted: with `compactionBrief.enabled=false` it is the legacy topic-line /
+  semantic summary block, not the structured brief. It stores user text
+  verbatim (operator note in README).
+- **N-1** — when the brief replaces the semantic summary, the P4 three-section
+  consistency verdict is intentionally absent (different schema).
+- **N-5 (erratum)** — `SUMMARY_RESERVE_RATIO` lives at
+  `semantic-compressor.ts:42` (the design said L38).
+- **Constants (calibration pending)** — `BRIEF_MAX_TOKENS = 1200`,
+  `TRAJECTORY_MAX_BYTES = 10_485_760`, `TRAJECTORY_MAX_ROTATIONS = 3`.
+
 ## [6.24.1] - 2026-12-23
 
 ### Fixed

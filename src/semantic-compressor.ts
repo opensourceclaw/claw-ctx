@@ -39,7 +39,7 @@ import {
  * semantic branch otherwise fills the entire target with older messages and the
  * summary pushes the result over it (a deterministic non-convergence).
  */
-const SUMMARY_RESERVE_RATIO = 0.15;
+export const SUMMARY_RESERVE_RATIO = 0.15;
 
 export interface MessageImportance {
   index: number;
@@ -99,8 +99,8 @@ const COMPLETION_EN_RES = ["done", "completed", "finished", "closed", "resolved"
 /** Conservative 「已」: only before a completion-ish character (design §4.1). */
 const COMPLETION_PATTERNS = [/已(?=[完关成解])/];
 
-/** Unresolved-state markers in workspace state. */
-const UNRESOLVED_WORDS = [
+/** Unresolved-state markers in workspace state. (Exported for the v6.25.0 brief `Open` scan.) */
+export const UNRESOLVED_WORDS = [
   "open", "unresolved", "pending", "blocked", "failing", "todo",
   "未解决", "待", "阻塞", "失败", "未修复",
 ];
@@ -532,7 +532,14 @@ export class SemanticCompressor {
   compress(
     messages: Array<{ message?: any }>,
     msgTokens: number[],
-    targetTokens: number
+    targetTokens: number,
+    summaryOverride?: (ctx: {
+      removedMsgs: Array<{ message?: any }>;
+      removedCount: number;
+      decisions: string[];
+      entities: string[];
+      topics: string[];
+    }) => string,
   ): CompressionResult {
     // v5.11.0: L2 - Explicit empty input short-circuit
     if (!messages || messages.length === 0) {
@@ -598,6 +605,25 @@ export class SemanticCompressor {
     const decisions = this.extractDecisions(messages);
     const entities = this.extractEntities(messages);
     const topics = this.extractTopics(messages);
+
+    // v6.25.0 (WI-2): brief renderer supplied by the engine (gate-on only).
+    // When present it replaces the summary text; sections/consistency are
+    // intentionally absent (the brief has a different schema, N-1).
+    if (summaryOverride) {
+      return {
+        keptIndices, removedIndices,
+        summary: summaryOverride({
+          removedMsgs,
+          removedCount: removedIndices.length,
+          decisions,
+          entities,
+          topics,
+        }),
+        decisions,
+        entities,
+        topics,
+      };
+    }
 
     // v6.11.0 P2: schema branch — default legacy stays byte-equal
     if (this.config.summarySchema === "three-section") {

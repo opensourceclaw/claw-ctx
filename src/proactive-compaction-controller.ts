@@ -250,6 +250,27 @@ export class ProactiveCompactionController {
   }
 
   /**
+   * v6.25.0 (WI-4 / Vision V-7): pure availability read for the context cue.
+   * Does NOT create session state (a never-compacted session must not gain
+   * cooldown state from a cue check). Mirrors shouldCompact's cap-then-cooldown
+   * precedence so a cue never promises a compaction the controller would refuse.
+   */
+  getAvailability(
+    sessionId: string,
+    now: number = Date.now(),
+  ): { allowed: boolean; reason?: "cap_exhausted" | "cooldown_active" } {
+    const state = this.sessionStates.get(sessionId);
+    if (!state) return { allowed: true };
+    if (state.compactionCount >= this.config.maxCompactionsPerSession) {
+      return { allowed: false, reason: "cap_exhausted" };
+    }
+    if (state.lastCompactionTime !== null && now - state.lastCompactionTime < this.config.cooldownMs) {
+      return { allowed: false, reason: "cooldown_active" };
+    }
+    return { allowed: true };
+  }
+
+  /**
    * Reset session state
    * 
    * @param sessionId - Session identifier

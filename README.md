@@ -7,7 +7,7 @@
 *Intelligent Context Assembly for OpenClaw*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Version](https://img.shields.io/badge/Version-6.24.1-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.24.1)
+[![Version](https://img.shields.io/badge/Version-6.25.0-blue.svg)](https://github.com/opensourceclaw/claw-ctx/releases/tag/v6.25.0)
 [![CI](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml/badge.svg)](https://github.com/opensourceclaw/claw-ctx/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/opensourceclaw/claw-ctx/branch/main/graph/badge.svg)](https://codecov.io/gh/opensourceclaw/claw-ctx)
 
@@ -38,6 +38,7 @@ claw-ctx is the **Context Engine** for Agent. It intelligently assembles context
 | **Drift Detection**      | Automatically detects topic shifts                           |
 | **Role-Aware Injection** | Five-role package semantics (Authority > Exemplar > Constraint > Rubric > Metadata); priority-ordered assembly with conflict logging |
 | **Structural Digest** | Rule-extracted protected zone: decisions, rejected approaches and API pitfalls survive compaction as one traceable entry |
+| **Context as a Tool (opt-in)** | Gated CAT scaffolding: agent-callable `ctx_compact` with host session resolution, structured compaction brief, pinned task intent, milestone cue and opt-in trajectory log (all gates default off) |
 
 ### Why claw-ctx?
 
@@ -166,7 +167,8 @@ These characteristics make claw-ctx ideal for OpenClaw ecosystem users, token-co
 
 | Version     | Date    | Theme                             | Status       |
 | ----------- | ------- | --------------------------------- | ------------ |
-| v6.24.1 | 2026-12-23 | `src/internal-record.ts` dead disjunct removed | Current |
+| v6.25.0 | 2026-12-28 | Context as a Tool (opt-in CAT scaffolding) | Current |
+| v6.24.1 | 2026-12-23 | `src/internal-record.ts` dead disjunct removed | |
 | v6.24.0 | 2026-12-23 | Relevant-information internal-record filter | |
 | v6.23.1 | 2026-12-15 | CI/release governance only — no plugin behavior change. | |
 | v6.23.0 | 2026-12-14 | Three recovery-injection quota keys | |
@@ -398,6 +400,51 @@ console.log(context.prompt);
   }
 }
 ```
+
+### Context as a Tool gates (opt-in, default off)
+
+All v6.25.0 CAT scaffolding is behind config gates; leaving them unset keeps
+6.24.1 output and persisted state byte-identical.
+
+```json
+{
+  "plugins": {
+    "config": {
+      "claw-ctx": {
+        "contextTool": { "enabled": false, "cue": false, "trajectoryLog": false },
+        "compactionBrief": { "enabled": false }
+      }
+    }
+  }
+}
+```
+
+- `contextTool.enabled` — bundle gate for WI-1/3/4/5: factory-shaped
+  `ctx_compact` (`sessionId` param optional; host `sessionId` /
+  `memoryAudience.sessionId` resolved fail-closed), pinned first substantive
+  user message (persisted per session under `.claw-ctx/pinned-intent/`), milestone
+  signals and tool audit fields. Also makes `engine.compact()` fall back to the
+  last-seen `sessionFile` when the caller passes none.
+- `contextTool.cue` — one-line `[context] <N> tokens used; ctx_compact is
+  available (reason: <kind>)` cue in `assemble()` when a milestone was noted or
+  the request is near its target. Requires `contextTool.enabled`. Note: the cue
+  floor is 50000 tokens, so it is intentionally unreachable when the host
+  `tokenBudget` is below that (and when no realistic `tokenBudget` is supplied).
+  Suppressed when the proactive compact cap is exhausted or its cooldown is
+  active.
+- `contextTool.trajectoryLog` — append one JSONL record per successful local
+  compaction to `<workspace>/.claw-ctx/trajectory/compactions.jsonl` (rotated by
+  size, 10 MiB × 3 files). Requires `contextTool.enabled`. **Operator note:** the
+  log stores the `brief` field verbatim, which quotes user text (pinned intent,
+  constraint scans, agent notes); it is local to the workspace and rotates by
+  size, not expiry. With `compactionBrief.enabled=false` the `brief` field
+  holds the legacy summary block instead of the structured brief.
+- `compactionBrief.enabled` — independent of `contextTool`: replaces the legacy
+  topic-line / semantic summary with the structured rule-based brief
+  (`Task intent`, `Done`, `Decisions`, `Rejected / constraints`, `Open`,
+  `Environment`, `Agent note`; 1200-token cap). When the brief replaces the
+  semantic summary, the P4 three-section consistency verdict is intentionally
+  absent (nothing to verify against).
 
 ### Context Strategies
 

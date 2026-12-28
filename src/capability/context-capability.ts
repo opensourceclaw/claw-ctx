@@ -19,13 +19,18 @@ export class ContextCapability implements IContextCapability {
   readonly version = "6.0.0";
 
   private engine: ClawContextEngine;
+  private engineProvider?: () => ClawContextEngine | null;
   private disposed = false;
 
-  constructor(config?: Record<string, unknown>) {
+  constructor(
+    config?: Record<string, unknown>,
+    opts?: { engineProvider?: () => ClawContextEngine | null },
+  ) {
     this.engine = new ClawContextEngine(
       (config ?? {}) as any,
       noopLogger as any,
     );
+    this.engineProvider = opts?.engineProvider;
   }
 
   async bootstrap(params: BootstrapParams): Promise<BootstrapResult> {
@@ -49,7 +54,8 @@ export class ContextCapability implements IContextCapability {
   async compact(params: CompactParams): Promise<CompactResult> {
     this.checkDisposed();
     const startTime = Date.now();
-    const result = await this.engine.compact({
+    const engine = this.engineProvider?.() ?? this.engine;
+    const result = await engine.compact({
       sessionId: params.sessionId,
       sessionFile: "",
       tokenBudget: params.targetBudget ?? params.targetTokens,
@@ -57,14 +63,20 @@ export class ContextCapability implements IContextCapability {
       compactionTarget: params.strategy === "aggressive" ? "aggressive"
         : params.strategy === "conservative" ? "conservative"
         : "balanced",
+      triggerReason: params.force ? "force" : "explicit",
+      ...(params.reason !== undefined ? { reason: params.reason } : {}),
+      ...(params.note !== undefined ? { note: params.note } : {}),
     } as any);
+    const resultDetails = result.result?.details as { removedCount?: number } | undefined;
     return {
       ok: result.ok,
       compacted: result.compacted,
       reason: result.reason,
       originalTokens: result.result?.tokensBefore,
       compressedTokens: result.result?.tokensAfter,
+      ...(resultDetails?.removedCount !== undefined ? { removedMessages: resultDetails.removedCount } : {}),
       duration: Date.now() - startTime,
+      ...(result.result?.summaryPreview !== undefined ? { summaryPreview: result.result.summaryPreview } : {}),
     };
   }
 

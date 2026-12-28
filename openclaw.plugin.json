@@ -1,6 +1,6 @@
 {
   "id": "claw-ctx",
-  "version": "6.24.1",
+  "version": "6.25.0",
   "kind": "context-engine",
   "name": "Claw Context Engine",
   "description": "Standalone Context Engine with claw-mem integration for OpenClaw",
@@ -69,9 +69,14 @@
       },
       "memoryExcludeTags": {
         "type": "array",
-        "items": { "type": "string" },
+        "items": {
+          "type": "string"
+        },
         "description": "Tags dropped from generic memory recall; the session-resume recap path is unaffected (default: [\"session_summary\", \"raw-evidence\"])",
-        "default": ["session_summary", "raw-evidence"]
+        "default": [
+          "session_summary",
+          "raw-evidence"
+        ]
       },
       "memoryMaxItemChars": {
         "type": "number",
@@ -80,9 +85,13 @@
       },
       "memoryExcludeSessionPrefixes": {
         "type": "array",
-        "items": { "type": "string" },
+        "items": {
+          "type": "string"
+        },
         "description": "SessionId prefixes quarantined from long-term memory: matching sessions write nothing and their stock records never rank in generic recall; [] opts back in (default: [\"internal-session-\"])",
-        "default": ["internal-session-"]
+        "default": [
+          "internal-session-"
+        ]
       },
       "recoveryMaxSessions": {
         "type": "number",
@@ -98,6 +107,38 @@
         "type": "number",
         "description": "Total [Session Recovery] injection character cap; overflow drops whole blocks and appends an omission note (default: 2000)",
         "default": 2000
+      },
+      "contextTool": {
+        "type": "object",
+        "description": "CAT context-tool scaffolding (WI-1/3/4/5). All defaults false = 6.24.1 behaviour.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "description": "Enable agent-callable ctx_compact host-session resolution, pinned intent, milestones and tool audit fields"
+          },
+          "cue": {
+            "type": "boolean",
+            "default": false,
+            "description": "Emit the one-line [context] compaction cue in assemble() (requires contextTool.enabled)"
+          },
+          "trajectoryLog": {
+            "type": "boolean",
+            "default": false,
+            "description": "Append one JSONL compaction record to .claw-ctx/trajectory/compactions.jsonl (requires contextTool.enabled; stores brief verbatim, rotates by size)"
+          }
+        }
+      },
+      "compactionBrief": {
+        "type": "object",
+        "description": "Structured rule-based compaction brief (WI-2). Default false = 6.24.1 summary bytes.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false,
+            "description": "Replace the topic-line/legacy summary with the structured compaction brief in both summary producers"
+          }
+        }
       }
     }
   },
